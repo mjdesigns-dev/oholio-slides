@@ -23,7 +23,7 @@ const Home = {
       this.railBtn('search', 'Search', () => { this.go(this.view === 'settings' ? 'presentations' : this.view); setTimeout(() => $('#homeSearch')?.focus(), 30); }),
       this.railBtn('grid', 'Dashboard', () => this.go('dashboard'), this.view === 'dashboard'),
       this.railBtn('deck', 'Presentations', () => this.go('presentations'), this.view === 'presentations'),
-      this.railBtn('present', 'Phone remote', () => Remote.dialog()),
+      this.railBtn('phone', 'Phone remote', () => Remote.dialog()),
       el('div', { class: 'flex1' }),
       this.railBtn(Theme.resolved() === 'dark' ? 'sun' : 'moon', 'Light and dark', () => { Theme.toggle(); this.render(); }),
       this.railBtn('settings', 'Settings', () => this.go('settings'), this.view === 'settings', Updates.found ? 'dot' : ''));

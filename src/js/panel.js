@@ -209,22 +209,6 @@ const Panel = {
       Editor.commit(); Editor.renderSlideList(); toast('Background applied to every slide.', 'ok');
     } }, icon('duplicate', 15), 'Use on all slides'));
     root.append(this.sec('Background', ...body));
-    // themes
-    const tg = el('div', { class: 'theme-grid' });
-    for (const t of THEMES) {
-      const b = el('button', { class: 'theme-tile' + (Editor.doc.theme?.id === t.id ? ' on' : ''), title: t.name, style: { background: cssFill(t.bg) } },
-        el('span', { class: 'theme-aa', style: { fontFamily: fontStack(t.heading), color: t.title, fontWeight: t.hw } }, 'Aa'),
-        el('span', { class: 'theme-dot', style: { background: t.accent } }),
-        el('span', { class: 'theme-name', style: { color: t.text } }, t.name));
-      b.onclick = () => {
-        Editor.doc.theme = { id: t.id };
-        for (const sl of Editor.doc.slides) applyThemeToSlide(sl, t);
-        Editor.commit(); Editor.renderAll();
-        toast(`${t.name} applied to all slides. Undo to go back.`, 'ok', 3000);
-      };
-      tg.append(b);
-    }
-    root.append(this.sec('Theme', tg, el('p', { class: 'help' }, 'Sets the background, fonts and colors on every slide.')));
     root.append(this.sec('This slide',
       this.toggle('Hide in the show', () => s.hidden, () => Editor.toggleHidden()),
       el('div', { class: 'row' },
@@ -257,8 +241,9 @@ const Panel = {
     const fontBtn = el('button', { class: 'font-btn', type: 'button' }, el('span', { class: 'font-btn-name', style: { fontFamily: fontStack(st.font) } }, st.font), el('span', { class: 'font-btn-chev', html: icon('chevDown', 14) }));
     const docFonts = [...new Set(Editor.doc.slides.flatMap((s) => s.els.map((x) => x.style?.font).filter(Boolean)))];
     fontBtn.onclick = () => openFontMenu(fontBtn, st.font, (name) => { this.textStyle('font', name, 'font-family', fontStack(name)); this.render(); }, docFonts);
-    const weights = fontInfo(st.font).weights;
-    const wSel = this.select((weights.includes(st.weight) ? weights : [...new Set([...weights, st.weight])].sort()).map((w) => ({ id: w, name: WEIGHT_NAMES[w] || w })), () => st.weight, (v) => this.textStyle('weight', +v, 'font-weight', String(v)));
+    const fi = fontInfo(st.font);
+    const weights = fi.weights;
+    const wSel = this.select((weights.includes(st.weight) ? weights : [...new Set([...weights, st.weight])].sort((a, b) => a - b)).map((w) => ({ id: w, name: (fi.names && fi.names[w]) || WEIGHT_NAMES[w] || w })), () => st.weight, (v) => this.textStyle('weight', +v, 'font-weight', String(v)));
     const size = el('input', { type: 'number', class: 'num size-num', min: 4, max: 400, step: 1, value: st.size });
     size.addEventListener('change', () => this.textStyle('size', clamp(+size.value || 24, 4, 400), 'font-size', clamp(+size.value || 24, 4, 400) * PT + 'px'));
     size.addEventListener('keydown', (k) => k.stopPropagation());

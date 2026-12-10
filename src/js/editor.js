@@ -34,7 +34,7 @@ const Editor = {
     this.entry = null; this.doc = null;
     Native?.remoteIdle(null);
   },
-  async flush() { this.scheduleSave.cancel?.(); if (this.dirty || this.savePending) await this.save(); },
+  async flush() { this.scheduleSave.cancel?.(); if (this.autosave && (this.dirty || this.savePending)) await this.save(); },
   slide() { return this.doc?.slides[this.cur]; },
   get(id) { return this.slide()?.els.find((e) => e.id === id); },
   selected() { const s = this.slide(); return s ? this.sel.map((id) => s.els.find((e) => e.id === id)).filter(Boolean) : []; },
@@ -45,15 +45,17 @@ const Editor = {
     if (this.built) return;
     this.built = true;
     const tools = [
-      ['text', 'Text', 'text'], ['media', 'Media', 'media'], ['shape', 'Shape', 'shape'], ['elements', 'Elements', 'elements'],
-      ['chart', 'Chart', 'chart'], ['table', 'Table', 'table'], ['link', 'Link', 'link'],
+      ['text', 'Text', 'text'], ['photos', 'Photos', 'image'], ['shape', 'Shape', 'shape'], ['icons', 'Icons', 'star'],
+      ['chart', 'Chart', 'chart'], ['table', 'Table', 'table'], ['uploads', 'Uploads', 'cloudUp'],
     ];
     const root = $('#editor');
     root.innerHTML = `
       <header class="ed-top">
         <div class="ed-left">
-          <button class="icon-btn" id="edHome" title="Your presentations" aria-label="Home">${icon('home', 20)}</button>
-          <button class="icon-btn" id="edMenu" title="Menu" aria-label="Menu">${icon('menu', 20)}</button>
+          <div class="ed-left-top">
+            <button class="icon-btn menu-btn" id="edMenu" title="Menu" aria-label="Menu">${icon('menu', 20)}</button>
+            <button class="autosave-pill" id="autosavePill" role="switch" title="Turn auto-save on or off"><span class="as-switch"><i></i></span><span>Auto-save</span></button>
+          </div>
           <div class="ed-title">
             <input id="docName" class="doc-name" aria-label="Presentation name" spellcheck="false" autocomplete="off">
             <button class="doc-sub" id="saveState" title="Saved automatically"></button>
@@ -85,6 +87,12 @@ const Editor = {
               </div>
             </div>
             <div class="overlay-clip" id="overlayClip"><div class="overlay" id="overlay"></div></div>
+            <nav class="board-pill" id="edRail" aria-label="Panels">
+              <button class="rail-dot" data-tab="design" title="Design">${icon('design', 19)}<span>Design</span></button>
+              <button class="rail-dot" data-tab="animate" title="Animate">${icon('motion', 19)}<span>Animate</span></button>
+              <button class="rail-dot" data-tab="transition" title="Transition">${icon('transition', 19)}<span>Transition</span></button>
+              <button class="rail-dot" data-tab="layers" title="Layers">${icon('layers', 19)}<span>Layers</span></button>
+            </nav>
           </div>
           <div class="notes-panel" id="notesPanel" hidden>
             <textarea id="notesInput" placeholder="Speaker notes: what you want to say on this slide. Only you see these, in the presenter view and on your phone." spellcheck="true"></textarea>
@@ -101,14 +109,9 @@ const Editor = {
           </footer>
         </main>
         <aside class="ed-panel" id="edPanel"></aside>
-        <nav class="ed-rail" id="edRail" aria-label="Panels">
-          <button class="rail-dot" data-tab="design" title="Design">${icon('design', 19)}</button>
-          <button class="rail-dot" data-tab="animate" title="Animate">${icon('motion', 19)}</button>
-          <button class="rail-dot" data-tab="transition" title="Transition">${icon('transition', 19)}</button>
-          <button class="rail-dot" data-tab="layers" title="Layers">${icon('layers', 19)}</button>
-        </nav>
       </div>`;
-    $('#edHome').onclick = () => App.goHome();
+    $('#autosavePill').onclick = () => this.setAutosave(!this.autosave);
+    this.syncAutosave();
     $('#edMenu').onclick = (e) => this.fileMenu(e.currentTarget);
     $('#docName').addEventListener('change', () => this.rename($('#docName').value));
     $('#docName').addEventListener('keydown', (e) => { if (e.key === 'Enter' || e.key === 'Escape') e.target.blur(); e.stopPropagation(); });
@@ -143,9 +146,14 @@ const Editor = {
   syncRail() { $$('#edRail .rail-dot').forEach((b) => b.classList.toggle('on', b.dataset.tab === this.tab)); },
   fileMenu(anchor) {
     openMenu(anchor, [
-      { label: 'Your presentations', icon: 'home', onClick: () => App.goHome() },
-      { label: 'New presentation', icon: 'plus', key: MOD + 'N', onClick: () => App.newDeck() },
+      { label: 'New slide', icon: 'plus', key: MOD + '⇧N', onClick: () => this.addSlide() },
+      { label: 'New slide with a layout…', icon: 'grid', onClick: () => this.layoutMenu($('#addSlide')) },
+      '-',
+      { label: 'Your presentations', icon: 'home', key: MOD + '⇧H', onClick: () => App.goHome() },
+      { label: 'New presentation', icon: 'deck', key: MOD + 'N', onClick: () => App.newDeck() },
       { label: 'Open…', icon: 'fileOpen', key: MOD + 'O', onClick: () => App.openFile() },
+      { label: 'Save', icon: 'cloudUp', key: MOD + 'S', onClick: () => this.save(true) },
+      { label: this.autosave ? 'Turn auto-save off' : 'Turn auto-save on', icon: 'refresh', onClick: () => this.setAutosave(!this.autosave) },
       '-',
       { label: 'Duplicate presentation', icon: 'duplicate', onClick: () => App.duplicateDeck(this.entry) },
       { label: 'Slide size…', icon: 'custom', onClick: () => this.slideSizeDialog() },
@@ -154,14 +162,58 @@ const Editor = {
       { label: 'Export…', icon: 'share', key: MOD + 'E', onClick: () => Exporter.dialog() },
       { label: 'Phone remote…', icon: 'phone', onClick: () => Remote.dialog() },
       { label: 'Settings', icon: 'settings', onClick: () => App.goHome('settings') },
-    ]);
+    ], { width: 270 });
+  },
+  /* auto-save: on, every change is saved within a second or two; off, Save (⌘S) saves, and leaving asks */
+  autosave: store.get('autosave', true),
+  setAutosave(on) {
+    this.autosave = !!on;
+    store.set('autosave', this.autosave);
+    this.syncAutosave();
+    if (this.autosave && this.dirty) this.save();
+    toast(this.autosave ? 'Auto-save is on. Changes save as you go.' : `Auto-save is off. Press ${MOD}S to save.`, 'info', 2600);
+  },
+  syncAutosave() {
+    const p = $('#autosavePill');
+    if (!p) return;
+    p.classList.toggle('on', this.autosave);
+    p.setAttribute('aria-checked', this.autosave ? 'true' : 'false');
+    this.updateSaveState();
+  },
+  /* before leaving a presentation with auto-save off: save, don't save, or stay */
+  async confirmLeave() {
+    if (!this.doc || this.autosave || !this.dirty) return true;
+    return new Promise((resolve) => {
+      let done = false;
+      const name = $('#docName').value || 'this presentation';
+      openModal({
+        title: 'Save your changes?', body: el('p', { class: 'modal-text' }, `“${name}” has changes that aren’t saved, because auto-save is off.`),
+        actions: [
+          { label: 'Don’t save', onClick: () => { done = true; this.discard(); resolve(true); } },
+          { label: 'Cancel', onClick: () => { done = true; resolve(false); } },
+          { label: 'Save', primary: true, onClick: async () => { done = true; await this.save(); resolve(true); } },
+        ],
+        onClose: () => { if (!done) resolve(false); },
+      });
+    });
+  },
+  discard() { this.dirty = false; this.savePending = false; this.scheduleSave.cancel(); },
+  /* the app's copy for presenting and exporting, without writing the file when auto-save is off */
+  async sync() {
+    if (!this.doc || !this.entry || !Native) return;
+    if (this.autosave) return this.save();
+    const json = JSON.stringify(this.doc);
+    const media = Media.unsent(this.doc);
+    await Native.deckPush({ id: this.entry.id, json, media });
+    media.forEach((m) => Media.sent.add(m.id));
   },
   layoutMenu(anchor) {
     const box = el('div', { class: 'layout-pop' }, el('div', { class: 'pop-title' }, 'Choose a layout'));
     const grid = el('div', { class: 'layout-grid' });
-    const t = themeById(this.doc.theme?.id);
+    const cur = this.slide();
+    const t = cur ? themeForBg(cur.bg) : themeById(startTheme());
     for (const L of LAYOUTS) {
-      const s = { id: 'x', bg: deepClone(t.bg), els: layoutElements(L.id, this.doc.size.w, this.doc.size.h, t), anims: [] };
+      const s = { id: 'x', bg: deepClone(cur ? cur.bg : t.bg), els: layoutElements(L.id, this.doc.size.w, this.doc.size.h, t), anims: [] };
       const b = el('button', { class: 'layout-card' }, slideThumb(s, this.doc, 132), el('span', {}, L.name));
       b.onclick = () => { closePopover(); this.addSlide(L.id); };
       grid.append(b);
@@ -204,6 +256,9 @@ const Editor = {
     const list = $('#slideList');
     list.innerHTML = '';
     this.doc.slides.forEach((s, i) => list.append(this.slideItem(s, i)));
+    // a plus at the end of the list adds a slide too
+    const h = Math.round(this.thumbW() * this.doc.size.h / this.doc.size.w);
+    list.append(el('button', { class: 'slide-plus', title: 'New slide', style: { height: Math.min(h, 120) + 'px' }, onclick: () => this.addSlide('content', this.doc.slides.length) }, icon('plus', 22, 2)));
     this.markCurrent();
   },
   thumbW() { const l = $('#slideList'); return Math.max(110, Math.round((l?.clientWidth || 216) - 46)); },
@@ -838,7 +893,7 @@ const Editor = {
   commit() {
     if (!this.doc) return;
     this.commitSoon.cancel();
-    if (this.hist.push(JSON.stringify(this.doc))) { this.dirty = true; this.updateSaveState(); this.scheduleSave(); }
+    if (this.hist.push(JSON.stringify(this.doc))) { this.dirty = true; this.updateSaveState(); if (this.autosave) this.scheduleSave(); }
     this.thumbSoon(this.cur);
     this.updateUndo();
   },
@@ -848,7 +903,7 @@ const Editor = {
     this.sel = this.sel.filter((id) => this.get(id));
     this.editingId = null; this.cropId = null;
     this.renderAll();
-    this.dirty = true; this.updateSaveState(); this.scheduleSave();
+    this.dirty = true; this.updateSaveState(); if (this.autosave) this.scheduleSave();
   },
   undo() { this.endEdit(); const s = this.hist.undo(); if (s) this.restore(s); this.updateUndo(); },
   redo() { this.endEdit(); const s = this.hist.redo(); if (s) this.restore(s); this.updateUndo(); },
@@ -859,9 +914,11 @@ const Editor = {
     const n = this.doc.slides.length;
     const st = state || (this.saving ? 'saving' : this.dirty ? 'dirty' : 'saved');
     const where = this.entry?.cloud || /iCloud/.test(App.storageLabel || '') ? 'iCloud' : 'your computer';
-    b.innerHTML = `${icon(st === 'saved' ? 'cloudOk' : st === 'error' ? 'warn' : 'cloudUp', 14)}<span>${st === 'saving' ? 'Saving…' : st === 'dirty' ? 'Edited' : st === 'error' ? 'Not saved' : 'Saved'} · ${n} slide${n === 1 ? '' : 's'}</span>`;
-    b.title = st === 'saved' ? `Saved to ${where}` : st === 'error' ? 'Couldn’t save. Click to try again.' : 'Saving automatically';
+    const word = st === 'saving' ? 'Saving…' : st === 'error' ? 'Not saved' : st === 'dirty' ? (this.autosave ? 'Edited' : `Not saved · ${MOD}S to save`) : 'Saved';
+    b.innerHTML = `${icon(st === 'saved' ? 'cloudOk' : st === 'error' ? 'warn' : 'cloudUp', 13)}<span>${word} · ${n} slide${n === 1 ? '' : 's'}</span>`;
+    b.title = st === 'saved' ? `Saved to ${where}` : st === 'error' ? 'Couldn’t save. Click to try again.' : this.autosave ? 'Saving automatically' : 'Click to save';
     b.dataset.state = st;
+    b.classList.toggle('unsaved', st === 'dirty' && !this.autosave);
   },
   async save(manual) {
     if (!this.doc || !this.entry || !Native) return;
@@ -883,7 +940,7 @@ const Editor = {
       this.updateSaveState('error');
       toast('Couldn’t save: ' + (err.message || err), 'error', 6000);
     }
-    if (this.savePending || this.dirty) this.scheduleSave();
+    if (this.autosave && (this.savePending || this.dirty)) this.scheduleSave();
   },
   async rename(name) {
     name = String(name || '').trim() || 'Untitled presentation';
@@ -903,10 +960,11 @@ const Editor = {
   /* ---------- slides ---------- */
   addSlide(layout = 'content', at = this.cur + 1) {
     this.endEdit();
-    const s = newSlide(this.doc, layout);
-    // new slides keep the look of the slide they follow
+    // new slides keep the background of the slide they follow, with text colors that suit it
     const prev = this.slide();
-    if (prev && layout !== 'title') s.bg = deepClone(prev.bg);
+    const t = prev ? themeForBg(prev.bg) : themeById(startTheme());
+    const s = newSlide(this.doc, layout, t);
+    if (prev) s.bg = deepClone(prev.bg);
     this.doc.slides.splice(at, 0, s);
     this.cur = at; this.sel = [];
     this.commit();

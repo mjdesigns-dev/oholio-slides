@@ -49,7 +49,11 @@ function fontInfo(name) {
   const b = BUNDLED_FONTS.find((f) => f.name === name) || Fonts.extra.find((f) => f.name === name);
   if (b) return b;
   const l = Fonts.local.get(name);
-  if (l) return { name, cat: 'local', weights: [...l.weights].sort((a, c) => a - c), local: true, italic: l.italic };
+  if (l) {
+    const names = {};
+    for (const f of l.faces || []) if (!f.italic && !names[f.weight]) names[f.weight] = f.style;
+    return { name, cat: 'local', weights: [...l.weights].sort((a, c) => a - c), local: true, italic: l.italic, names };
+  }
   return { name, cat: 'local', weights: [400, 700] };
 }
 function fontFallback(name) { return CAT_FALLBACK[fontInfo(name).cat] || CAT_FALLBACK.sans; }
@@ -66,26 +70,66 @@ function styleToWeight(style) {
   if (/medium/.test(s)) return 500;
   return 400;
 }
-async function loadLocalFonts() {
-  if (!window.queryLocalFonts) { Fonts.localState = 'unsupported'; return false; }
-  if (Fonts.localState === 'ready') return true;
+/* Every font installed on this computer (Adobe Fonts and fonts you added included). Each style is registered
+   by its own name, so picking a font and a weight always uses that exact file, in the editor, the show, the
+   pictures and the PDFs. */
+let _localLoading = null;
+const cssq = (v) => String(v || '').replace(/["\\]/g, '\\$&');
+const STANDARD_STYLE = /^(regular|normal|roman|book|italic|bold|bold italic|medium|light|semibold|black|thin)$/i;
+function loadLocalFonts() {
+  if (!window.queryLocalFonts) { Fonts.localState = 'unsupported'; return Promise.resolve(false); }
+  if (Fonts.localState === 'ready') return Promise.resolve(true);
+  if (_localLoading) return _localLoading;
   Fonts.localState = 'loading';
-  try {
-    const faces = await window.queryLocalFonts();
-    const map = new Map();
-    for (const f of faces) {
-      const fam = f.family;
-      if (!fam || fam.startsWith('.') || fam.startsWith('#')) continue;
-      const e = map.get(fam) || { weights: new Set(), italic: false };
-      const italic = /italic|oblique/i.test(f.style);
-      if (italic) e.italic = true; else e.weights.add(styleToWeight(f.style));
-      map.set(fam, e);
-    }
-    for (const [, e] of map) if (!e.weights.size) e.weights.add(400);
-    Fonts.local = new Map([...map.entries()].sort((a, b) => a[0].localeCompare(b[0])));
-    Fonts.localState = 'ready';
-    return true;
-  } catch (_) { Fonts.localState = 'denied'; return false; }
+  _localLoading = (async () => {
+    try {
+      const faces = await window.queryLocalFonts();
+      const map = new Map();
+      for (const f of faces) {
+        const fam = f.family;
+        if (!fam || fam.startsWith('.') || fam.startsWith('#')) continue;
+        const e = map.get(fam) || { weights: new Set(), italic: false, faces: [] };
+        const italic = /italic|oblique/i.test(f.style);
+        const weight = styleToWeight(f.style);
+        e.faces.push({ style: f.style || 'Regular', weight, italic, ps: f.postscriptName, full: f.fullName });
+        if (italic) e.italic = true; else e.weights.add(weight);
+        map.set(fam, e);
+      }
+      const rules = [];
+      for (const [fam, e] of map) {
+        if (!e.weights.size) e.weights.add(400);
+        if (BUNDLED_FONTS.some((b) => b.name === fam)) continue;
+        // plain style names first, so "Regular" wins over "Regular Condensed" for weight 400
+        e.faces.sort((a, b) => (STANDARD_STYLE.test(b.style) ? 1 : 0) - (STANDARD_STYLE.test(a.style) ? 1 : 0));
+        const taken = new Set();
+        for (const face of e.faces) {
+          const k = face.weight + (face.italic ? 'i' : '');
+          if (taken.has(k)) continue;
+          taken.add(k);
+          const src = [face.ps && `local("${cssq(face.ps)}")`, face.full && `local("${cssq(face.full)}")`].filter(Boolean).join(', ');
+          if (src) rules.push(`@font-face { font-family: "${cssq(fam)}"; src: ${src}; font-weight: ${face.weight}; font-style: ${face.italic ? 'italic' : 'normal'}; font-display: block; }`);
+        }
+      }
+      let st = document.getElementById('localFaces');
+      if (!st) { st = document.createElement('style'); st.id = 'localFaces'; document.head.append(st); }
+      st.textContent = rules.join('\n');
+      Fonts.local = new Map([...map.entries()].sort((a, b) => a[0].localeCompare(b[0])));
+      Fonts.localState = 'ready';
+      return true;
+    } catch (_) { Fonts.localState = 'denied'; return false; }
+    finally { _localLoading = null; }
+  })();
+  return _localLoading;
+}
+/* before drawing a presentation in the show, pictures or PDFs: make its installed fonts ready */
+async function ensureDocFonts(doc) {
+  const names = new Set();
+  const json = JSON.stringify(doc);
+  for (const m of json.matchAll(/"font":"([^"]+)"/g)) names.add(m[1]);
+  for (const m of json.matchAll(/font-family:\s*\\?"?([^,;"\\]+)/g)) names.add(m[1].trim());
+  const local = [...names].filter((n) => !BUNDLED_FONTS.some((b) => b.name === n));
+  if (local.length && window.queryLocalFonts) await Promise.race([loadLocalFonts(), sleep(5000)]);
+  await Promise.race([Promise.all([...names].flatMap((n) => [400, 700].map((w) => document.fonts.load(`${w} 40px "${cssq(n)}"`).catch(() => null)))), sleep(5000)]);
 }
 const _mc = document.createElement('canvas').getContext('2d');
 function fontIsAvailable(name) {

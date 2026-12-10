@@ -4,7 +4,7 @@
 /* The show engine: which slide, which animation step, moving forward and back. Used by the full-screen
    window (and by the presenter view when rehearsing on one screen). */
 class Show {
-  constructor(doc, host, { onState, interactive = true } = {}) {
+  constructor(doc, host, { onState, interactive = true, controls = false } = {}) {
     this.doc = doc; this.host = host; this.onState = onState;
     this.order = doc.slides.map((s, i) => i).filter((i) => !doc.slides[i].hidden);
     if (!this.order.length) this.order = [0];
@@ -16,6 +16,7 @@ class Show {
     this.host.append(this.cover);
     this.endCard = el('div', { class: 'show-end', hidden: true }, el('span', {}, 'End of slide show. Click to exit.'));
     this.host.append(this.endCard);
+    if (controls) this.addControls();
     this.fit();
     window.addEventListener('resize', () => this.fit());
     if (interactive) this.bind();
@@ -134,6 +135,26 @@ class Show {
     if (p < 0) { const near = this.order.findIndex((i) => i >= slideIndex); this.mount(near < 0 ? this.order.length - 1 : near); return; }
     this.mount(p);
   }
+  /* a small bar that appears when the mouse moves: back, next, black, white, end (and the window's own
+     buttons on the Mac when the pointer reaches the top of the screen) */
+  addControls() {
+    const b = (ic, title, fn, cls = '') => { const x = el('button', { class: 'sc-btn ' + cls, title, html: icon(ic, 18, 2) }); x.addEventListener('click', (e) => { e.stopPropagation(); fn(); }); return x; };
+    this.blackBtn = b('black', 'Black screen (B)', () => this.setBlack('#000000'));
+    this.whiteBtn = b('square', 'White screen (W)', () => this.setBlack('#ffffff'));
+    const bar = el('div', { class: 'show-controls' },
+      b('chevLeft', 'Back (←)', () => this.prev()), b('chevRight', 'Next (→)', () => this.next()),
+      el('span', { class: 'sc-sep' }), this.blackBtn, this.whiteBtn,
+      el('span', { class: 'sc-count' }),
+      el('span', { class: 'sc-sep' }), b('close', 'End the show (Esc)', () => this.end(), 'sc-end'));
+    bar.addEventListener('click', (e) => e.stopPropagation());
+    bar.addEventListener('contextmenu', (e) => e.stopPropagation());
+    this.controls = bar;
+    this.host.append(bar);
+    let t = 0;
+    const show = () => { bar.classList.add('on'); clearTimeout(t); t = setTimeout(() => { if (!bar.matches(':hover')) bar.classList.remove('on'); }, 2600); };
+    document.addEventListener('mousemove', show);
+    bar.addEventListener('mouseleave', show);
+  }
   setBlack(color) {
     this.black = this.black === color ? null : color;
     this.cover.style.background = this.black || 'transparent';
@@ -149,7 +170,15 @@ class Show {
       order: this.order, startedAt: this.started,
     };
   }
-  emit() { this.onState?.(this.state()); }
+  emit() {
+    if (this.controls) {
+      this.blackBtn.classList.toggle('on', this.black === '#000000');
+      this.whiteBtn.classList.toggle('on', this.black === '#ffffff');
+      const c = this.controls.querySelector('.sc-count');
+      if (c) c.textContent = `${this.pos + 1} / ${this.order.length}`;
+    }
+    this.onState?.(this.state());
+  }
   command(cmd) {
     if (!cmd) return;
     if (cmd.a === 'next') this.next();
@@ -157,7 +186,7 @@ class Show {
     else if (cmd.a === 'goto') this.goto(+cmd.i || 0);
     else if (cmd.a === 'black') this.setBlack('#000000');
     else if (cmd.a === 'white') this.setBlack('#ffffff');
-    else if (cmd.a === 'unblack') { this.black = null; this.cover.classList.remove('on'); this.emit(); }
+    else if (cmd.a === 'unblack') { this.black = null; this.cover.style.background = 'transparent'; this.cover.classList.remove('on'); this.emit(); }
     else if (cmd.a === 'first') this.mount(0);
     else if (cmd.a === 'last') this.mount(this.order.length - 1);
   }
@@ -199,8 +228,10 @@ const Audience = {
     Media.load(deck.media, true);
     await Media.measureAll();
     const doc = normalizeDoc(JSON.parse(deck.json));
+    await ensureDocFonts(doc);
     await document.fonts.ready;
-    const show = new Show(doc, host, { onState: (st) => { if (st.ended && Object.keys(st).length === 1) { Native.presentEnd(); return; } Native.presentState(st); } });
+    window.focus();
+    const show = new Show(doc, host, { controls: true, onState: (st) => { if (st.ended && Object.keys(st).length === 1) { Native.presentEnd(); return; } Native.presentState(st); } });
     this.show = show;
     Native.onPresentCmd((cmd) => show.command(cmd));
     show.goto(start);
@@ -213,7 +244,7 @@ const Player = {
   async start(i = 0, opts = {}) {
     if (!Editor.doc || !Editor.entry) return;
     Editor.endEdit(); Editor.endCrop();
-    await Editor.save();
+    await Editor.sync();
     if (!Native) return toast('Presenting needs the desktop app.', 'error');
     try {
       const r = await Native.presentStart({ deckId: Editor.entry.id, start: i, presenter: opts.presenter ?? 'auto', rehearse: !!opts.rehearse });
@@ -324,6 +355,9 @@ const Player = {
     $('#pvNotes').textContent = s.notes || 'No notes for this slide.';
     $('#pvNotes').classList.toggle('empty', !s.notes);
     $('#pvBlack').classList.toggle('btn-primary', !!st.black);
+    $('#pvBlack').lastChild.textContent = st.black ? 'Show slide' : 'Black screen';
+    $('#pvNow').classList.toggle('is-black', !!st.black && !local);
+    $('#pvNow').dataset.msg = `The screen is ${st.black === '#ffffff' ? 'white' : 'black'}. Click Show slide (or press B) to bring the slide back.`;
     const groups = buildSteps(s);
     if (!local) {
       const now = $('#pvNow');

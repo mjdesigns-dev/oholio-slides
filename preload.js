@@ -32,7 +32,11 @@ contextBridge.exposeInMainWorld('oholio', {
   setUserName: (n) => ipcRenderer.invoke('set-user-name', n),
   getBrandFont: () => ipcRenderer.invoke('brand-font'),
   icons: (req) => ipcRenderer.invoke('icons', req),
+  uploads: (req) => ipcRenderer.invoke('uploads', req),
+  photos: (req) => ipcRenderer.invoke('photos', req),
   closeOk: () => ipcRenderer.send('close-ok'),
+  closeHold: () => ipcRenderer.send('close-hold'),
+  closeCancel: () => ipcRenderer.send('close-cancel'),
   ready: () => ipcRenderer.send('renderer-ready'),
   onMenu: on('menu'),
   onOpenPath: on('open-path'),
@@ -44,4 +48,5 @@ contextBridge.exposeInMainWorld('oholio', {
   onRemoteClients: on('remote-clients'),
   onRemoteGoto: on('remote-goto'),
   onDisplaysChanged: on('displays-changed'),
+  onFullscreen: on('fullscreen'),
 });

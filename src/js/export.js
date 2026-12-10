@@ -67,7 +67,7 @@ const Exporter = {
     if (!list.length) return toast('No slides match that.', 'error');
     const name = safeName($('#docName').value);
     try {
-      await Editor.save();
+      await Editor.sync();
       if (st.fmt === 'pptx') {
         busy(true, 'Making the PowerPoint file…');
         const bytes = await PptxExport.build(Editor.doc, list, Editor.entry.id);
@@ -501,6 +501,7 @@ const RenderHost = {
     await Media.measureAll();
     this.deck = normalizeDoc(JSON.parse(d.json));
     this.deckId = deckId; this.ver = d.ver;
+    await ensureDocFonts(this.deck);
     return this.deck;
   },
   init() {
@@ -550,6 +551,7 @@ const RenderHost = {
         Media.load(d.media, true);
         await Media.measureAll();
         const doc = normalizeDoc(JSON.parse(d.json));
+        await ensureDocFonts(doc);
         const W = doc.size.w, H = doc.size.h;
         document.head.append(el('style', {}, `@page { size: ${W}px ${H}px; margin: 0 } html, body { width: ${W}px; background: #fff; }`));
         root.innerHTML = '';

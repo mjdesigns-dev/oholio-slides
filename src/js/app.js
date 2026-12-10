@@ -9,17 +9,24 @@ const App = {
     $('#editor').hidden = name !== 'editor';
     document.body.dataset.screen = name;
   },
+  /* leaving the open presentation: asks first when auto-save is off and there are changes */
+  async leaveEditor() {
+    if (this.screen !== 'editor') return true;
+    if (!(await Editor.confirmLeave())) return false;
+    await Editor.close();
+    return true;
+  },
   async goHome(view) {
-    if (this.screen === 'editor') await Editor.close();
+    if (!(await this.leaveEditor())) return;
     this.show('home');
     if (view) Home.view = view;
     await Home.refresh();
   },
   async newDeck(size = {}) {
     if (!Native) return toast('Oholio Slides needs to run as the desktop app.', 'error');
-    const doc = newDoc({ w: size.w || 1920, h: size.h || 1080, theme: store.get('lastTheme', 'oholio') });
+    const doc = newDoc({ w: size.w || 1920, h: size.h || 1080 });
     try {
-      if (this.screen === 'editor') await Editor.close();
+      if (!(await this.leaveEditor())) return;
       Media.clear();
       const entry = await Native.lib({ op: 'create', name: 'Untitled presentation', json: JSON.stringify(doc), media: [] });
       await this.openDeck(entry, { fresh: true });
@@ -37,9 +44,9 @@ const App = {
     if (!entry) return false;
     if (entry.missing) { toast('That file can’t be found. It may have been moved or deleted.', 'error', 5000); return false; }
     if (this.screen === 'editor' && Editor.entry?.id === entry.id) return true;
+    if (!(await this.leaveEditor())) return false;
     busy(true, entry.cloud ? 'Downloading from iCloud…' : 'Opening…');
     try {
-      if (this.screen === 'editor') await Editor.close();
       const r = await Native.lib({ op: 'open', id: entry.id });
       await Editor.open(r.entry, r.deck);
       busy(false);
@@ -66,7 +73,7 @@ const App = {
   },
   async openPath(f) {
     if (/\.pptx$/i.test(f.name)) {
-      if (this.screen === 'editor') await Editor.close();
+      if (!(await this.leaveEditor())) return;
       return PptxImport.importNew(f.data, f.name);
     }
     if (/\.oslides$/i.test(f.name)) {
@@ -80,7 +87,15 @@ const App = {
     const run = {
       new: () => this.newDeck(), open: () => this.openFile(), home: () => this.goHome(), settings: () => this.goHome('settings'),
       checkUpdates: () => Updates.check(true), theme: () => Theme.toggle(), remote: () => Remote.dialog(),
-      flushAndClose: async () => { try { if (ed) { Editor.endEdit(); await Editor.flush(); } } finally { Native.closeOk(); } },
+      flushAndClose: async () => {
+        if (ed && !Editor.autosave && Editor.dirty) {
+          Native.closeHold();
+          Editor.endEdit();
+          if (await Editor.confirmLeave()) Native.closeOk(); else Native.closeCancel();
+          return;
+        }
+        try { if (ed) { Editor.endEdit(); await Editor.flush(); } } finally { Native.closeOk(); }
+      },
     }[cmd];
     if (run) return run();
     if (!ed) return;
@@ -110,6 +125,7 @@ const App = {
     document.body.classList.add('mode-app');
     if (Native) document.documentElement.classList.add(Native.platform === 'darwin' ? 'mac-native' : 'win-native');
     initBrandFont();
+    loadLocalFonts();   // the desktop app may read installed fonts without asking
     this.show('home');
     await Home.load();
     Home.render();
@@ -121,11 +137,19 @@ const App = {
       Native.onPresentState((st) => Player.onState(st));
       Native.onPresentCmd((cmd) => Player.rehearse?.command(cmd));
       Native.onRemoteGoto((i) => { if (this.screen === 'editor') Editor.goSlide(+i || 0); });
+      Native.onFullscreen((on) => document.documentElement.classList.toggle('is-fullscreen', !!on));
       Updates.init();
       Native.ready();
     }
     document.addEventListener('keydown', (e) => {
       if (this.presenterOpen) return;
+      // presenting without the presenter view: if the keyboard ends up here, the keys still run the show
+      if (Player.presenting && !$('#modalBack')) {
+        const k = e.key;
+        const cmd = ['ArrowRight', 'ArrowDown', 'PageDown', ' '].includes(k) ? { a: 'next' } : ['ArrowLeft', 'ArrowUp', 'PageUp'].includes(k) ? { a: 'prev' }
+          : (k === 'b' || k === 'B' || k === '.') ? { a: 'black' } : (k === 'w' || k === 'W' || k === ',') ? { a: 'white' } : k === 'Escape' ? { a: 'end' } : null;
+        if (cmd) { e.preventDefault(); e.stopPropagation(); Native.presentCmd(cmd); return; }
+      }
       if ($('#modalBack')) { if (e.key === 'Escape') closeModal(); return; }
       if (e.key === 'Escape' && closePopover()) return;
       if (this.screen === 'editor' && Editor.onKey(e)) e.stopPropagation();
@@ -213,7 +237,7 @@ const Updates = {
   },
   async install() {
     if (this.installing) return;
-    if (Editor.doc) { Editor.endEdit(); await Editor.flush(); }
+    if (Editor.doc) { Editor.endEdit(); if (!(await Editor.confirmLeave())) return; await Editor.flush(); }
     this.installing = true;
     const card = $('#updateCard') || (this.showCard(), $('#updateCard'));
     card.querySelector('.update-foot')?.remove();

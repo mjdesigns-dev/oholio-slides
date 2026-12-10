@@ -24,23 +24,28 @@ The one-click update on the Mac works when the app is in your Applications folde
 3. Commit and push to `main`. Because `package.json` changed, the **Build and release** action builds the Mac and Windows apps on GitHub (about 10 to 15 minutes) and publishes the new version on the Releases page.
 4. The download page always links the newest release, and installed copies see it the next time they open.
 
+## Photos (Unsplash)
+
+The first time you click **Photos**, it asks for a free Unsplash key. **Use my key from Oholio Design** copies the key you already saved in Oholio Design. Otherwise make one at unsplash.com/oauth/applications (New Application, name it Oholio Slides, copy the **Access Key**) and paste it in. The key is kept on your computer only (`keys.json` in the app's settings folder).
+
 ## Where presentations are kept
 
 In one folder, **iCloud Drive › Oholio Slides** when iCloud Drive is on (otherwise **Documents › Oholio Slides**):
 
 - `Oholio Slides/*.oslides`: your presentations, one file each. A `.oslides` file is a zip with `presentation.json` and the pictures and videos it uses (`media/`).
-- `Oholio Slides/App Data/`: the library list and thumbnails. Leave this folder as it is.
+- `Oholio Slides/Uploads/`: pictures and videos you've uploaded, shown under **Uploads**.
+- `Oholio Slides/App Data/`: the library list, the uploads list and thumbnails. Leave this folder as it is.
 
 **Settings › Where presentations are kept** moves them to iCloud Drive, Documents or any folder you choose. Opening a `.oslides` file from Finder adds it to your list where it is. Opening a PowerPoint file makes a new Oholio Slides presentation from it and leaves the `.pptx` untouched.
 
 ## What it does
 
 - **Dashboard:** welcome, new presentations in Widescreen 16:9, Standard 4:3, Square, Portrait, Story or a custom size, open PowerPoint, your presentations with thumbnails, search and sort. Left menu: Search, Dashboard, Presentations, Phone remote, Light and dark, Settings.
-- **Editor:** slide list with Add Slide (layouts: Title, Title and text, Section, Two columns, Picture and text, Quote or verse, Big number, Blank), drag to reorder, hide slides. Insert Text, Media (pictures and videos), Shapes and lines, Elements (free icons, the same library as Oholio Design), Charts, Tables and Links. Move, resize, rotate, snap to the slide and other things, align, layers, lock, copy and paste, undo. Speaker notes under the slide.
-- **Design panel** (right): fonts (Oholio fonts plus every font on your computer), weights, sizes, colors, bold/italic/underline on selected words, alignment, lists, spacing, text shadow, outline and glow, text box backgrounds; shape fill, gradients, borders, corners; picture move & crop, zoom, frames (circle, arch, hexagon and more), borders and adjustments; slide backgrounds (color, gradient, picture with darken and blur) and themes.
+- **Editor:** top left, the ☰ menu (New slide, presentations, open, save, export, phone remote, settings) and the **Auto-save** switch above the title. When auto-save is off, the title says *Not saved* and ⌘S saves; leaving or closing asks first. Slide list with Add Slide and a + at the end (layouts: Title, Title and text, Section, Two columns, Picture and text, Quote or verse, Big number, Blank), drag to reorder, hide slides. New presentations start with white slides in light mode and dark slides in dark mode. Insert Text, **Photos** (free photos from Unsplash), Shapes and lines, **Icons** (the same free library as Oholio Design), Charts, Tables and **Uploads** (every picture and video you've added, kept in `Oholio Slides/Uploads` for all your presentations). Move, resize, rotate, snap to the slide and other things, align, layers, lock, copy and paste, undo. Speaker notes under the slide.
+- **Design panel** (right, switched with the pill on the board: Design, Animate, Transition, Layers): fonts (Oholio fonts plus every font on your computer), weights, sizes, colors, bold/italic/underline on selected words, alignment, lists, spacing, text shadow, outline and glow, text box backgrounds; shape fill, gradients, borders, corners; picture move & crop, zoom, frames (circle, arch, hexagon and more), borders and adjustments; slide backgrounds (color, gradient, picture with darken and blur), and links on text and shapes.
 - **Animate:** entrance, emphasis and exit effects for anything on a slide, On click / With previous / After previous, duration, delay, direction, a reorderable order list, and previews.
 - **Transitions:** Fade, Fade through black, Push, Wipe, Cover, Uncover, Zoom, Flip and Blur, plus moving on automatically after a time and looping (for announcement loops).
-- **Present:** the **Present** button at the top right. With a second screen, the slides go full screen there and the presenter view (current and next slide, notes, timer, clock, slide strip) shows on your screen. Keyboard: → Space click for next, ← for back, B / W for black or white, a number then Enter to jump, Esc to end.
+- **Present:** the **Present** button at the top right. With a second screen, the slides go full screen there and the presenter view (current and next slide, notes, timer, clock, slide strip) shows on your screen. Keyboard: → Space click for next, ← for back, B / W for black or white, a number then Enter to jump, Esc to end. Moving the mouse shows a small bar at the bottom left (back, next, black, white, End). The show uses real full screen, so on the Mac the window buttons appear when the pointer touches the top of the screen.
 - **Phone remote:** Settings › Phone remote (or the phone button in the presenter view): scan the QR code, type the 4-digit code once. Next, back, jump to any slide, black screen, end, your notes and a timer, and Start from the phone.
 - **Export:** PowerPoint (`.pptx`, with notes, transitions and entrance/exit animations), PDF, PNG and JPG (all slides, one slide or a range; pictures at 1× or 2×).
 - **Open PowerPoint:** `.pptx` files with their layouts and masters, text and bullets, shapes (including custom shapes), pictures, videos, tables, charts, SmartArt drawings, backgrounds, speaker notes, transitions and animations.

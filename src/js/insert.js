@@ -8,11 +8,12 @@ const Insert = {
     if (!Editor.doc) return;
     Editor.endEdit();
     if (id === 'text') return this.textMenu(anchor);
-    if (id === 'media') return this.mediaMenu(anchor);
+    if (id === 'photos') return Photos.open(anchor);
     if (id === 'shape') return this.shapeMenu(anchor);
-    if (id === 'elements') return this.elementsMenu(anchor);
+    if (id === 'icons' || id === 'elements') return this.elementsMenu(anchor);
     if (id === 'chart') return this.chartMenu(anchor);
     if (id === 'table') return this.tableMenu(anchor);
+    if (id === 'uploads') return Uploads.open(anchor);
     if (id === 'link') return this.link();
   },
   center(w, h, at) {
@@ -24,7 +25,7 @@ const Insert = {
     for (let i = 0; i < 12 && !at && taken(x, y); i++) { x += 40; y += 40; }
     return { x, y };
   },
-  themeText() { return themeById(Editor.doc.theme?.id); },
+  themeText() { return themeForBg(Editor.slide()?.bg); },
   /* new text matches what's already on the slide when it can */
   text(kind = 'body') {
     const t = this.themeText();
@@ -87,7 +88,9 @@ const Insert = {
     this.input(accept, false, async ([f]) => {
       const mime = f.type || mimeFromName(f.name);
       if (!/^(image|video)\//.test(mime)) return toast('That isn’t a picture or video Oholio Slides can use.', 'error');
-      const id = await Media.add(await fileToBytes(f), mime);
+      const bytes = await fileToBytes(f);
+      const id = await Media.add(bytes, mime);
+      Uploads.keep(bytes, f.name, mime, id);
       const x = Editor.get(targetId);
       if (!x) return;
       const m = Media.get(id);
@@ -101,7 +104,9 @@ const Insert = {
     this.input('image/*', false, async ([f]) => {
       const mime = f.type || mimeFromName(f.name);
       if (!mime.startsWith('image/')) return toast('Pick a picture for the background.', 'error');
-      const id = await Media.add(await fileToBytes(f), mime);
+      const bytes = await fileToBytes(f);
+      const id = await Media.add(bytes, mime);
+      Uploads.keep(bytes, f.name, mime, id);
       const s = Editor.slide();
       s.bg = { type: 'image', media: id, color: s.bg?.color || '#000000', dim: s.bg?.dim || 0, fit: 'cover' };
       Editor.commit(); Editor.renderStage(); Panel.render();
@@ -119,7 +124,9 @@ const Insert = {
       if (!/^(image|video)\//.test(mime)) { toast(`“${name}” isn’t a picture or video Oholio Slides can use.`, 'error'); continue; }
       // dropped on a picture placeholder: fill it
       const target = at && Editor.slide().els.slice().reverse().find((e) => (e.type === 'image' || e.type === 'video') && !e.locked && at.x >= e.x && at.x <= e.x + e.w && at.y >= e.y && at.y <= e.y + e.h);
-      const id = await Media.add(await fileToBytes(f), mime);
+      const bytes = await fileToBytes(f);
+      const id = await Media.add(bytes, mime);
+      Uploads.keep(bytes, name, mime, id);
       if (target && (!target.media || files.length === 1)) {
         const m = Media.get(id);
         target.type = m.kind === 'video' ? 'video' : 'image';
@@ -129,16 +136,26 @@ const Insert = {
       at = at ? { x: at.x + 40, y: at.y + 40 } : null;
     }
   },
-  placeMedia(id, at) {
+  placeMedia(id, at, extra = {}) {
     const m = Media.get(id);
     if (!m) return;
+    // a selected empty picture frame gets filled instead
+    const sel = Editor.selected();
+    if (!at && sel.length === 1 && (sel[0].type === 'image' || sel[0].type === 'video') && !sel[0].media && !sel[0].locked) {
+      const t = sel[0];
+      t.type = m.kind === 'video' ? 'video' : 'image'; t.media = id; t.fit = { zoom: 1, cx: 0.5, cy: 0.5 };
+      Object.assign(t, extra);
+      Editor.commit(); Editor.renderEl(t.id); Editor.renderOverlay(); Panel.render();
+      return t;
+    }
     const W = Editor.doc.size.w, H = Editor.doc.size.h;
     const nw = m.w || 1200, nh = m.h || 800;
     const s = Math.min((W * 0.6) / nw, (H * 0.6) / nh, 1.5);
     const w = Math.round(nw * s), h = Math.round(nh * s);
     const p = this.center(w, h, at);
-    const e = m.kind === 'video' ? makeVideo(id, p.x, p.y, w, h) : makeImage(id, p.x, p.y, w, h);
+    const e = m.kind === 'video' ? makeVideo(id, p.x, p.y, w, h, extra) : makeImage(id, p.x, p.y, w, h, extra);
     Editor.addElement(e);
+    return e;
   },
   /* ---------- shapes and lines ---------- */
   shapeMenu(anchor) {
@@ -275,5 +292,174 @@ const Insert = {
       const web = $$('.seg-btn', linkSec).find((b) => b.textContent === 'Website');
       if (web && !Editor.selected()[0].link) web.click();
     }
+  },
+};
+
+
+/* ---------- Uploads: every picture and video you've uploaded, for all your presentations ---------- */
+const Uploads = {
+  items: null,
+  async keep(bytes, name, mime, mediaId) {
+    if (!Native?.uploads) return;
+    const m = Media.get(mediaId);
+    try {
+      const it = await Native.uploads({ op: 'add', data: bytes, name: name || 'Upload', mime, w: m?.w || 0, h: m?.h || 0 });
+      if (this.items) { this.items = [it, ...this.items.filter((x) => x.id !== it.id)]; this.draw(); }
+    } catch (err) { console.warn('Uploads:', err); }
+  },
+  async open(anchor) {
+    const box = el('div', { class: 'uploads-pop' });
+    this.box = box;
+    box.append(el('div', { class: 'pop-head' }, el('b', {}, 'Uploads'), el('span', { class: 'flex1' }),
+      el('button', { class: 'icon-btn sm', title: 'Show the folder', onclick: () => Native?.uploads({ op: 'reveal' }) }, icon('folder', 16)),
+      el('button', { class: 'btn btn-primary btn-small', onclick: () => Insert.pickFiles() }, icon('upload', 15), 'Upload')),
+      el('div', { class: 'uploads-grid', id: 'uploadsGrid' }, el('p', { class: 'help' }, 'Loading…')),
+      el('p', { class: 'help' }, 'Every picture and video you upload stays here for all your presentations. You can also drag files onto a slide.'));
+    openPopover(anchor, box, { cls: 'pop-insert pop-uploads', width: 380, placement: 'below-center' });
+    try { this.items = (await Native.uploads({ op: 'list' })).items; } catch (err) { this.items = []; }
+    this.draw();
+  },
+  draw() {
+    const g = this.box && this.box.isConnected ? $('#uploadsGrid', this.box) : null;
+    if (!g) return;
+    g.innerHTML = '';
+    if (!this.items?.length) { g.append(el('div', { class: 'uploads-empty' }, icon('cloudUp', 28, 1.5), el('b', {}, 'Nothing uploaded yet'), el('span', {}, 'Click Upload to add pictures or videos from your computer.'))); return; }
+    for (const it of this.items) {
+      const video = /^video\//.test(it.mime);
+      const pic = video ? el('video', { src: it.url + '#t=0.1', muted: true, preload: 'metadata' }) : el('img', { src: it.url, alt: '', loading: 'lazy', draggable: 'false' });
+      const del = el('button', { class: 'tile-x', title: 'Remove from Uploads', html: icon('close', 13, 2.2) });
+      del.onclick = async (ev) => {
+        ev.stopPropagation();
+        if (!(await confirmBox('Remove this upload?', 'It goes to the Trash. Slides already using it keep it.', 'Remove', true))) return;
+        await Native.uploads({ op: 'remove', id: it.id });
+        this.items = this.items.filter((x) => x.id !== it.id); this.draw();
+      };
+      const b = el('button', { class: 'media-tile', title: it.name }, pic, video ? el('span', { class: 'media-badge', html: icon('play', 12) }) : null, del);
+      b.onclick = async () => {
+        try {
+          const r = await Native.uploads({ op: 'read', id: it.id });
+          const id = await Media.add(r.data, r.mime || it.mime);
+          closePopover();
+          Insert.placeMedia(id);
+        } catch (err) { toast(err.message || String(err), 'error'); }
+      };
+      g.append(b);
+    }
+  },
+};
+
+/* ---------- Photos: free photos from Unsplash (the same library as Oholio Design's Photos) ---------- */
+const PHOTO_SUGGEST = ['Worship', 'Church', 'Cross', 'Bible', 'Sunrise', 'Mountains', 'Light', 'Hands', 'Youth', 'Christmas', 'Easter', 'Nature'];
+const Photos = {
+  q: store.get('photoQ', ''), orient: 'all', items: [], page: 0, more: false, loading: false, seq: 0, placing: false,
+  async open(anchor) {
+    const box = el('div', { class: 'photos-pop' });
+    this.box = box;
+    openPopover(anchor, box, { cls: 'pop-insert pop-photos', width: 440, placement: 'below-center' });
+    if (!Native?.photos) { box.append(el('p', { class: 'help' }, 'Photos need the desktop app.')); return; }
+    const st = await Native.photos({ op: 'status' });
+    if (!st.hasKey) return this.connect(box);
+    this.drawSearch(box);
+    if (!this.items.length) this.search(true);
+    else this.drawGrid();
+  },
+  connect(box, msg) {
+    box.innerHTML = '';
+    const input = el('input', { class: 'text-input', placeholder: 'Paste your Unsplash Access Key', spellcheck: 'false' });
+    input.addEventListener('keydown', (k) => { k.stopPropagation(); if (k.key === 'Enter') go(); });
+    const err = el('p', { class: 'warn-box', hidden: true });
+    const go = async () => {
+      err.hidden = true;
+      const r = await Native.photos({ op: 'setKey', key: input.value });
+      if (!r.ok) { err.textContent = r.error; err.hidden = false; return; }
+      toast('Unsplash is connected.', 'ok');
+      this.drawSearch(box); this.search(true);
+    };
+    const fromDesign = async () => {
+      err.hidden = true;
+      const r = await Native.photos({ op: 'fromDesign' });
+      if (!r.ok) { err.textContent = r.error + ' Follow the steps below instead.'; err.hidden = false; return; }
+      toast('Using your Unsplash key from Oholio Design.', 'ok');
+      this.drawSearch(box); this.search(true);
+    };
+    const link = el('button', { class: 'btn-link', onclick: () => Native.openExternal('https://unsplash.com/oauth/applications') }, 'unsplash.com/oauth/applications');
+    box.append(...[
+      el('div', { class: 'pop-head' }, el('b', {}, 'Connect Unsplash'), el('span', { class: 'flex1' }), el('span', { class: 'help' }, 'Free · once')),
+      msg ? el('p', { class: 'warn-box' }, msg) : null,
+      el('p', { class: 'help' }, 'Unsplash has millions of free photos you can use on slides, including for church and client work. It needs a free key the first time.'),
+      el('button', { class: 'btn btn-block', onclick: fromDesign }, icon('refresh', 15), 'Use my key from Oholio Design'),
+      el('div', { class: 'or-line' }, el('span', {}, 'or get a key (about two minutes)')),
+      el('ol', { class: 'steps-list' },
+        el('li', {}, 'Open ', link, ' and sign up or log in.'),
+        el('li', {}, 'Click ', el('b', {}, 'New Application'), ', tick all the boxes and click ', el('b', {}, 'Accept terms'), '.'),
+        el('li', {}, 'Name it ', el('b', {}, 'Oholio Slides'), ', type a short description (for example “Photos for my slides”) and click ', el('b', {}, 'Create application'), '.'),
+        el('li', {}, 'Scroll to ', el('b', {}, 'Keys'), ' and copy the ', el('b', {}, 'Access Key'), ' (not the Secret key).'),
+        el('li', {}, 'Paste it below and click ', el('b', {}, 'Connect'), '.')),
+      el('div', { class: 'row nowrap' }, input, el('button', { class: 'btn btn-primary', onclick: go }, 'Connect')),
+      err].filter(Boolean));
+  },
+  drawSearch(box) {
+    box.innerHTML = '';
+    const input = el('input', { type: 'search', class: 'font-search', placeholder: 'Search free photos', value: this.q, spellcheck: 'false' });
+    input.addEventListener('keydown', (k) => { k.stopPropagation(); if (k.key === 'Enter') { this.q = input.value.trim(); store.set('photoQ', this.q); this.search(true); } });
+    const chips = el('div', { class: 'chip-row' });
+    for (const w of PHOTO_SUGGEST) chips.append(el('button', { class: 'word-chip', onclick: () => { input.value = w; this.q = w; store.set('photoQ', w); this.search(true); } }, w));
+    box.append(
+      el('div', { class: 'font-search-wrap', html: icon('search', 15) }, input),
+      chips,
+      Panel.seg([{ id: 'all', label: 'Any shape' }, { id: 'landscape', label: 'Wide' }, { id: 'portrait', label: 'Tall' }, { id: 'squarish', label: 'Square' }], () => this.orient, (v) => { this.orient = v; this.search(true); }, 'seg-fill'),
+      el('div', { class: 'photo-grid', id: 'photoGrid' }),
+      el('div', { class: 'photo-foot' }, el('span', {}, 'Photos from ', el('button', { class: 'btn-link', onclick: () => Native.openExternal('https://unsplash.com/?utm_source=oholio_slides&utm_medium=referral') }, 'Unsplash')),
+        el('span', { class: 'flex1' }),
+        el('button', { class: 'btn-link', onclick: () => Insert.pickFiles() }, 'Upload your own'),
+        el('button', { class: 'btn-link', onclick: () => this.connect(box) }, 'Unsplash key')));
+  },
+  async search(reset) {
+    if (reset) { this.items = []; this.page = 0; this.more = false; }
+    const my = ++this.seq;
+    this.loading = true; this.drawGrid();
+    const r = await Native.photos({ op: 'search', q: this.q, page: this.page + 1, orient: this.orient === 'squarish' ? 'square' : this.orient });
+    if (my !== this.seq) return;
+    this.loading = false;
+    if (r.needsKey) return this.connect(this.box);
+    if (!r.ok) { this.error = r.error; this.drawGrid(); return; }
+    this.error = '';
+    this.page++; this.more = r.more;
+    this.items.push(...r.items.filter((x) => !this.items.some((y) => y.id === x.id)));
+    this.drawGrid();
+  },
+  drawGrid() {
+    const g = this.box && this.box.isConnected ? $('#photoGrid', this.box) : null;
+    if (!g) return;
+    g.innerHTML = '';
+    const cols = [el('div', { class: 'photo-col' }), el('div', { class: 'photo-col' })];
+    const hgt = [0, 0];
+    for (const it of this.items) {
+      const k = hgt[0] <= hgt[1] ? 0 : 1;
+      hgt[k] += it.h / it.w;
+      const card = el('button', { class: 'photo-card', style: { aspectRatio: `${it.w} / ${it.h}`, background: it.color }, title: it.alt || '' },
+        el('img', { src: it.thumb, alt: it.alt || '', loading: 'lazy', draggable: 'false' }),
+        el('span', { class: 'photo-by' }, it.author));
+      card.onclick = () => this.place(it, card);
+      cols[k].append(card);
+    }
+    g.append(...cols);
+    if (this.error) g.append(el('p', { class: 'warn-box wide' }, this.error));
+    else if (this.loading) g.append(el('p', { class: 'help wide' }, 'Loading photos…'));
+    else if (!this.items.length) g.append(el('p', { class: 'help wide' }, `No photos found${this.q ? ` for “${this.q}”` : ''}.`));
+    else if (this.more) g.append(el('button', { class: 'btn btn-small wide', onclick: () => this.search(false) }, 'Load more'));
+  },
+  async place(it, card) {
+    if (this.placing) return;
+    this.placing = true;
+    card?.classList.add('loading');
+    try {
+      const r = await Native.photos({ op: 'image', url: it.full, track: it.track });
+      if (!r.ok) throw new Error(r.error);
+      const id = await Media.add(r.bytes, (r.type || 'image/jpeg').split(';')[0]);
+      closePopover();
+      Insert.placeMedia(id, null, { name: `Photo by ${it.author} · Unsplash` });
+    } catch (err) { toast(err.message || String(err), 'error', 5000); }
+    finally { this.placing = false; card?.classList.remove('loading'); }
   },
 };

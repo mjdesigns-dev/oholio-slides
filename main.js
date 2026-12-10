@@ -15,6 +15,8 @@ const APP_NAME = 'Oholio Slides';
 app.setName(APP_NAME);
 if (process.env.OHOLIO_SLIDES_USER_DATA) app.setPath('userData', process.env.OHOLIO_SLIDES_USER_DATA);
 const isMac = process.platform === 'darwin';
+// on the Mac the app keeps running after its window closes (tests can ask for the same on other systems)
+const staysOpen = isMac || process.env.OHOLIO_SLIDES_STAY_OPEN === '1';
 const SRC = path.join(__dirname, 'src');
 const DECK_EXT = '.oslides';
 const AI_CONN_ERR = /ENOTFOUND|ECONNREFUSED|ECONNRESET|ETIMEDOUT|EAI_AGAIN|net::ERR_|fetch failed|getaddrinfo|socket hang up|network/i;
@@ -37,7 +39,7 @@ function loadConfig() {
 async function saveConfig() { await writeAtomic(CONFIG_FILE(), JSON.stringify(loadConfig(), null, 1)); }
 
 function createWindow() {
-  win = new BrowserWindow({
+  const w = new BrowserWindow({
     width: 1480,
     height: 920,
     minWidth: 1060,
@@ -51,19 +53,29 @@ function createWindow() {
     show: false,
     webPreferences: { preload: path.join(__dirname, 'preload.js'), contextIsolation: true, nodeIntegration: false, sandbox: true, spellcheck: true },
   });
-  win.loadFile(path.join(SRC, 'index.html'));
-  win.once('ready-to-show', () => win.show());
+  win = w;
+  w.loadFile(path.join(SRC, 'index.html'));
+  w.once('ready-to-show', () => { if (!w.isDestroyed()) w.show(); });
   allowClose = false;
+  clearTimeout(closeTimer);
   // Presentations save themselves. Before the window closes, let the page write the last changes.
-  win.on('close', (e) => {
+  w.on('close', (e) => {
     if (allowClose || !rendererReady) return;
     e.preventDefault();
-    win.webContents.send('menu', 'flushAndClose');
+    w.webContents.send('menu', 'flushAndClose');
     clearTimeout(closeTimer);
-    closeTimer = setTimeout(() => { if (win && !allowClose) { allowClose = true; win.close(); } }, 6000);
+    // if the page never answers, close anyway (only this window: a window opened later must not be closed by it)
+    closeTimer = setTimeout(() => { if (!w.isDestroyed() && win === w && !allowClose) { allowClose = true; w.close(); } }, 6000);
   });
-  win.on('closed', () => { win = null; rendererReady = false; endPresentation(); if (quitting) app.quit(); });
+  w.on('closed', () => {
+    clearTimeout(closeTimer);
+    if (win === w) { win = null; rendererReady = false; }
+    endPresentation();
+    if (quitting || !staysOpen) app.quit();
+  });
   win.webContents.setWindowOpenHandler(({ url }) => { if (/^https?:/i.test(url)) shell.openExternal(url); return { action: 'deny' }; });
+  win.on('enter-full-screen', () => win?.webContents.send('fullscreen', true));
+  win.on('leave-full-screen', () => win?.webContents.send('fullscreen', false));
   win.webContents.on('will-navigate', (e, url) => { if (!url.startsWith('file://')) { e.preventDefault(); if (/^https?:/i.test(url)) shell.openExternal(url); } });
 }
 
@@ -192,7 +204,8 @@ ipcMain.handle('write-file', async (_e, { dir, name, data }) => {
 });
 ipcMain.handle('reveal-path', (_e, p) => { if (p) shell.showItemInFolder(String(p)); return true; });
 ipcMain.handle('open-external', (_e, url) => { if (/^https?:\/\//i.test(String(url))) shell.openExternal(String(url)); return true; });
-ipcMain.on('renderer-ready', async () => {
+ipcMain.on('renderer-ready', async (e) => {
+  if (!win || win.isDestroyed() || e.sender !== win.webContents) return;
   rendererReady = true;
   while (pendingOpen.length) openPathInWindow(pendingOpen.shift());
 });
@@ -203,6 +216,9 @@ async function openPathInWindow(p) {
   } catch (err) { console.error(err); }
 }
 ipcMain.on('close-ok', () => { allowClose = true; win?.close(); });
+// the page is asking whether to save changes (auto-save off): wait for the answer, and stay open on Cancel
+ipcMain.on('close-hold', () => clearTimeout(closeTimer));
+ipcMain.on('close-cancel', () => { clearTimeout(closeTimer); quitting = false; });
 app.on('before-quit', () => { quitting = true; });
 
 /* ---------- where presentations are kept: iCloud Drive › Oholio Slides ----------
@@ -516,6 +532,8 @@ async function moveLibrary(newRoot) {
       e.path = target; moved++;
     }
     await mergeInto(path.join(oldRoot, 'App Data'), path.join(newRoot, 'App Data'));
+    await mergeInto(path.join(oldRoot, 'Uploads'), path.join(newRoot, 'Uploads'));
+    upIndex = null;
     if (theirs && Array.isArray(theirs.decks)) {
       const have = new Set(libIndex.decks.map((d) => d.id));
       libIndex.decks.push(...theirs.decks.filter((d) => !have.has(d.id)));
@@ -548,6 +566,173 @@ ipcMain.handle('storage', async (_e, req = {}) => {
     case 'reveal': { await fs.mkdir(LIB.dir(), { recursive: true }); shell.openPath(LIB.dir()); return true; }
     default: throw new Error('Unknown storage request');
   }
+});
+
+/* ---------- Uploads: every picture and video you upload, kept for all your presentations ----------
+   The files live in the presentations folder (Oholio Slides › Uploads) as ordinary files; the list (names,
+   sizes, dates) is in App Data › uploads.json. The same file uploaded twice is kept once. */
+const UP = { dir: () => path.join(storeRoot(), 'Uploads'), index: () => path.join(LIB.data(), 'uploads.json') };
+let upIndex = null;
+async function upLoad() {
+  if (upIndex) return upIndex;
+  try { upIndex = JSON.parse(await fs.readFile(UP.index(), 'utf8')); } catch (_) { upIndex = null; }
+  if (!upIndex || !Array.isArray(upIndex.items)) upIndex = { version: 1, items: [] };
+  return upIndex;
+}
+async function upWrite() { await writeAtomic(UP.index(), JSON.stringify(upIndex)); }
+function upOut(it) { return { ...it, url: pathToFileURL(path.join(UP.dir(), it.file)).href }; }
+ipcMain.handle('uploads', (_e, req = {}) => libQueue(async () => {
+  await upLoad();
+  switch (req.op) {
+    case 'list': {
+      const items = [];
+      for (const it of upIndex.items) { if ((await fileState(path.join(UP.dir(), it.file))) !== 'missing') items.push(upOut(it)); }
+      return { items: items.sort((a, b) => (b.used || b.added || 0) - (a.used || a.added || 0)) };
+    }
+    case 'add': {
+      const buf = toBuffer(req.data);
+      const hash = crypto.createHash('sha1').update(buf).digest('hex');
+      let it = upIndex.items.find((x) => x.hash === hash);
+      if (it && (await fileState(path.join(UP.dir(), it.file))) !== 'missing') { it.used = Date.now(); await upWrite(); return upOut(it); }
+      await fs.mkdir(UP.dir(), { recursive: true });
+      const mime = String(req.mime || '');
+      const ext = (path.extname(String(req.name || '')) || '.' + (MIME_EXT[mime] || 'bin')).toLowerCase();
+      const base = safeFile(path.basename(String(req.name || 'Upload'), path.extname(String(req.name || '')))).slice(0, 80) || 'Upload';
+      const target = await uniquePath(UP.dir(), base, ext);
+      await fs.writeFile(target, buf);
+      upIndex.items = upIndex.items.filter((x) => x.hash !== hash);
+      it = { id: crypto.randomUUID(), file: path.basename(target), name: base, mime, size: buf.length, w: req.w || 0, h: req.h || 0, hash, added: Date.now(), used: Date.now() };
+      upIndex.items.push(it);
+      await upWrite();
+      return upOut(it);
+    }
+    case 'read': {
+      const it = upIndex.items.find((x) => x.id === req.id);
+      if (!it) throw new Error('That upload is gone.');
+      const p = path.join(UP.dir(), it.file);
+      if (!(await ensureLocal(p))) throw new Error('That upload is still in iCloud and hasn’t downloaded yet.');
+      it.used = Date.now(); await upWrite();
+      return { data: new Uint8Array(await fs.readFile(p)), mime: it.mime, name: it.name };
+    }
+    case 'remove': {
+      const it = upIndex.items.find((x) => x.id === req.id);
+      if (!it) return true;
+      try { await shell.trashItem(path.join(UP.dir(), it.file)); } catch (_) { /* already gone */ }
+      upIndex.items = upIndex.items.filter((x) => x.id !== it.id);
+      await upWrite();
+      return true;
+    }
+    case 'reveal': { await fs.mkdir(UP.dir(), { recursive: true }); shell.openPath(UP.dir()); return true; }
+    default: throw new Error('Unknown uploads request');
+  }
+}));
+
+/* ---------- Photos: free photos from Unsplash ----------
+   Unsplash gives a free key (an "Access Key"). It's kept on this computer only. If Oholio Design already has
+   one, it's offered so there's nothing to set up twice. A photo is downloaded at full size only when it goes on
+   a slide, and Unsplash is told about that download, as its API guidelines ask. */
+const UNSPLASH = 'https://api.unsplash.com';
+const UTM = 'utm_source=oholio_slides&utm_medium=referral';
+const withUtm = (u) => (u ? u + (u.includes('?') ? '&' : '?') + UTM : '');
+const secretsPath = () => path.join(app.getPath('userData'), 'keys.json');
+async function readSecrets() { try { return JSON.parse(await fs.readFile(secretsPath(), 'utf8')) || {}; } catch (_) { return {}; } }
+async function setSecret(name, value) {
+  const sec = await readSecrets();
+  if (value) sec[name] = value; else delete sec[name];
+  await fs.mkdir(path.dirname(secretsPath()), { recursive: true });
+  await fs.writeFile(secretsPath(), JSON.stringify(sec, null, 1), { mode: 0o600 });
+}
+const photoCache = new Map();
+async function unsplashGet(url, key, cache = true) {
+  const hit = cache && photoCache.get(url);
+  if (hit && Date.now() - hit.t < 3600e3) return hit.data;
+  const r = await net.fetch(url, { headers: { Authorization: 'Client-ID ' + key, 'Accept-Version': 'v1' }, signal: AbortSignal.timeout(20000) });
+  const text = await r.text();
+  if (!r.ok) {
+    let msg = text; try { const j = JSON.parse(text); msg = (j.errors && j.errors.join(' ')) || j.error || text; } catch (_) { /* plain text */ }
+    throw Object.assign(new Error(String(msg).slice(0, 200) || 'answered ' + r.status), { status: r.status });
+  }
+  const data = JSON.parse(text);
+  if (cache) { photoCache.set(url, { t: Date.now(), data }); if (photoCache.size > 200) photoCache.delete(photoCache.keys().next().value); }
+  return data;
+}
+function photoError(err) {
+  const m = String(err && err.message || err);
+  if (err && (err.status === 401 || /invalid|access token|OAuth/i.test(m))) return 'Unsplash didn’t accept the key. Check it in Photos › Unsplash key.';
+  if (err && (err.status === 429 || (err.status === 403 && /rate limit/i.test(m)))) return 'Unsplash allows 50 searches an hour on a new key. Try again a little later.';
+  if (AI_CONN_ERR.test(m) || /TimeoutError|due to timeout/i.test(m)) return 'Couldn’t reach Unsplash. Check your internet connection.';
+  return 'Unsplash: ' + m;
+}
+async function photoSearch(key, q, page, orient) {
+  q = String(q || '').trim().slice(0, 100);
+  const per = 24;
+  const params = new URLSearchParams({ page: String(page || 1), per_page: String(per) });
+  let url;
+  if (q) {
+    params.set('query', q); params.set('content_filter', 'high');
+    if (orient && orient !== 'all') params.set('orientation', orient === 'square' ? 'squarish' : orient);
+    url = `${UNSPLASH}/search/photos?${params}`;
+  } else url = `${UNSPLASH}/photos?${params}`;
+  const j = await unsplashGet(url, key);
+  const list = Array.isArray(j) ? j : (j.results || []);
+  const items = list.filter((p) => p && p.urls && !p.premium && !/plus\.unsplash\.com/.test(p.urls.raw || '')).map((p) => ({
+    id: p.id, w: p.width, h: p.height, color: p.color || '#ddd', thumb: p.urls.small, alt: p.alt_description || p.description || '',
+    author: (p.user && p.user.name) || 'Unsplash', authorUrl: withUtm(p.user && p.user.links && p.user.links.html), pageUrl: withUtm(p.links && p.links.html),
+    full: p.urls.raw ? p.urls.raw + (p.urls.raw.includes('?') ? '&' : '?') + 'w=2400&q=85&fm=jpg&fit=max' : p.urls.full, track: p.links && p.links.download_location,
+  }));
+  return { items, more: Array.isArray(j) ? list.length === per : (page || 1) < (j.total_pages || 0) };
+}
+/* Oholio Design keeps its Unsplash key in its window storage; read it from there if it's on this computer */
+async function keyFromDesign() {
+  const dir = path.join(app.getPath('appData'), 'Oholio Design', 'Local Storage', 'leveldb');
+  let names = [];
+  try { names = await fs.readdir(dir); } catch (_) { return ''; }
+  const found = [];
+  for (const n of names.filter((x) => /\.(log|ldb)$/.test(x))) {
+    let buf;
+    try { buf = await fs.readFile(path.join(dir, n)); } catch (_) { continue; }
+    for (const text of [buf.toString('latin1'), buf.toString('utf16le')]) {
+      for (const m of text.matchAll(/"unsplash"\s*:\s*"([A-Za-z0-9_-]{30,80})"/g)) found.push(m[1]);
+    }
+  }
+  return found.length ? found[found.length - 1] : '';
+}
+ipcMain.handle('photos', async (_e, req = {}) => {
+  try {
+    switch (req.op) {
+      case 'status': return { ok: true, hasKey: !!(await readSecrets()).unsplash };
+      case 'setKey': {
+        const key = String(req.key || '').trim();
+        if (!key) { await setSecret('unsplash', ''); return { ok: true, hasKey: false }; }
+        await photoSearch(key, 'church', 1);
+        await setSecret('unsplash', key);
+        return { ok: true, hasKey: true };
+      }
+      case 'fromDesign': {
+        const key = await keyFromDesign();
+        if (!key) return { ok: false, error: 'No Unsplash key was found in Oholio Design on this computer.' };
+        await photoSearch(key, 'church', 1);
+        await setSecret('unsplash', key);
+        return { ok: true, hasKey: true };
+      }
+      case 'search': {
+        const key = (await readSecrets()).unsplash;
+        if (!key) return { ok: false, needsKey: true };
+        return { ok: true, ...(await photoSearch(key, req.q, req.page, req.orient)) };
+      }
+      case 'image': {
+        const key = (await readSecrets()).unsplash;
+        const url = String(req.url || '');
+        if (!/^https:\/\/([a-z0-9-]+\.)*unsplash\.com\//i.test(url)) throw new Error('That address isn’t an Unsplash photo.');
+        const r = await net.fetch(url, { signal: AbortSignal.timeout(60000) });
+        if (!r.ok) throw Object.assign(new Error('The photo didn’t download (' + r.status + ')'), { status: r.status });
+        const bytes = new Uint8Array(await r.arrayBuffer());
+        if (req.track && key) unsplashGet(req.track + (req.track.includes('?') ? '&' : '?') + 'client_id=' + encodeURIComponent(key), key, false).catch(() => {});
+        return { ok: true, bytes, type: r.headers.get('content-type') || 'image/jpeg' };
+      }
+      default: throw new Error('Unknown photo request');
+    }
+  } catch (err) { return { ok: false, error: photoError(err) }; }
 });
 
 /* ---------- drawing slides into pictures and PDFs ----------
@@ -638,8 +823,11 @@ async function startPresentation({ deckId, start = 0, presenter = 'auto', rehear
   }
   const disp = pickDisplay();
   const b = disp.bounds;
+  // On the Mac the show uses real full screen, so the red, yellow and green buttons appear when the pointer
+  // goes to the top of the screen (the red one ends the show). On Windows it covers the screen.
   audienceWin = new BrowserWindow({
-    x: b.x, y: b.y, width: b.width, height: b.height, frame: false, backgroundColor: '#000000', show: false, fullscreenable: true, autoHideMenuBar: true, title: 'Oholio Slides – Presenting',
+    x: b.x, y: b.y, width: b.width, height: b.height, backgroundColor: '#000000', show: false, fullscreenable: true, autoHideMenuBar: true, title: 'Oholio Slides – Presenting',
+    ...(isMac ? { titleBarStyle: 'hidden' } : { frame: false }),
     webPreferences: { preload: path.join(__dirname, 'preload.js'), contextIsolation: true, sandbox: true, backgroundThrottling: false },
   });
   audienceWin.setMenuBarVisibility(false);
@@ -648,14 +836,16 @@ async function startPresentation({ deckId, start = 0, presenter = 'auto', rehear
     if (!audienceWin) return;
     audienceWin.setBounds(b);
     audienceWin.show();
-    if (isMac) audienceWin.setSimpleFullScreen(true); else audienceWin.setFullScreen(true);
+    audienceWin.setFullScreen(true);
     audienceWin.focus();
+    setTimeout(() => { if (audienceWin && !audienceWin.isDestroyed()) audienceWin.focus(); }, 900);
   });
   audienceWin.on('closed', () => { audienceWin = null; if (presenting) endPresentation(); });
   if (wantPresenter && win && !win.isDestroyed()) {
-    presenting.wasFull = win.isFullScreen();
+    // the presenter view fills this screen but stays a normal window, with its window buttons
+    presenting.wasMax = win.isMaximized();
     win.webContents.send('present-event', { type: 'started', presenterView: true, deckId, start });
-    if (isMac) win.setSimpleFullScreen(true); else win.setFullScreen(true);
+    if (!win.isFullScreen()) win.maximize();
   } else win?.webContents.send('present-event', { type: 'started', presenterView: false, deckId, start });
   remotePush();
   return { ok: true, presenterView: wantPresenter };
@@ -663,9 +853,9 @@ async function startPresentation({ deckId, start = 0, presenter = 'auto', rehear
 function endPresentation(silent) {
   const was = presenting;
   presenting = null;
-  if (audienceWin && !audienceWin.isDestroyed()) { const w = audienceWin; audienceWin = null; w.destroy(); }
+  if (audienceWin && !audienceWin.isDestroyed()) { const w = audienceWin; audienceWin = null; if (isMac && w.isFullScreen()) { w.once('leave-full-screen', () => { if (!w.isDestroyed()) w.destroy(); }); w.setFullScreen(false); setTimeout(() => { if (!w.isDestroyed()) w.destroy(); }, 1500); } else w.destroy(); }
   if (was && win && !win.isDestroyed()) {
-    if (was.presenterView && !was.rehearse) { if (isMac) win.setSimpleFullScreen(false); else win.setFullScreen(false); }
+    if (was.presenterView && !was.rehearse && !was.wasMax && win.isMaximized()) win.unmaximize();
     if (!silent) win.webContents.send('present-event', { type: 'ended' });
     win.focus();
   }
@@ -1187,7 +1377,10 @@ ipcMain.handle('icons', async (_e, req = {}) => {
 /* ---------- lifecycle ---------- */
 function handleOpen(p) {
   if (!p || !/\.(oslides|pptx)$/i.test(p)) return;
-  if (win && rendererReady) openPathInWindow(p); else pendingOpen.push(p);
+  if (win && !win.isDestroyed() && rendererReady) { openPathInWindow(p); if (win.isMinimized()) win.restore(); win.show(); win.focus(); return; }
+  pendingOpen.push(p);
+  // the window was closed (the app keeps running on the Mac): open it, and the file opens once it's ready
+  if (app.isReady() && (!win || win.isDestroyed())) createWindow();
 }
 app.on('open-file', (e, p) => { e.preventDefault(); handleOpen(p); });
 const gotLock = app.requestSingleInstanceLock();
@@ -1203,12 +1396,13 @@ app.whenReady().then(() => {
   session.defaultSession.setPermissionCheckHandler((_wc, permission) => allowed.includes(permission));
   if (isMac && !app.isPackaged) app.dock?.setIcon?.(path.join(__dirname, 'build', 'icon.png'));
   buildMenu();
-  createWindow();
+  if (!win) createWindow();
   const argFile = process.argv.slice(1).find((a) => /\.(oslides|pptx)$/i.test(a));
   if (argFile) handleOpen(argFile);
   if (loadConfig().remoteOn) remoteStart().catch(() => {});
   screen.on('display-added', () => win?.webContents.send('displays-changed'));
   screen.on('display-removed', () => win?.webContents.send('displays-changed'));
-  app.on('activate', () => { if (!BrowserWindow.getAllWindows().length) createWindow(); });
+  // clicking the Dock icon after closing the window opens it again (the hidden drawing windows don't count)
+  app.on('activate', () => { if (!win || win.isDestroyed()) createWindow(); else { if (win.isMinimized()) win.restore(); win.show(); win.focus(); } });
 });
-app.on('window-all-closed', () => { if (!isMac) app.quit(); });
+app.on('window-all-closed', () => { if (!staysOpen) app.quit(); });

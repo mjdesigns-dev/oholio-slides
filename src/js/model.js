@@ -14,7 +14,8 @@ const SIZES = [
 
 /* ---------- themes: colors and fonts that layouts and "Apply to all slides" use ---------- */
 const THEMES = [
-  { id: 'oholio', name: 'Oholio', bg: { type: 'color', color: '#ffffff' }, title: '#17161d', text: '#3d3b4a', accent: '#7c3aed', heading: 'Plus Jakarta Sans', body: 'Plus Jakarta Sans', hw: 800 },
+  { id: 'oholio', name: 'Light', bg: { type: 'color', color: '#ffffff' }, title: '#17161d', text: '#3d3b4a', accent: '#7c3aed', heading: 'Plus Jakarta Sans', body: 'Plus Jakarta Sans', hw: 800 },
+  { id: 'dark', name: 'Dark', bg: { type: 'color', color: '#111016' }, title: '#ffffff', text: '#c9c7d6', accent: '#a78bfa', heading: 'Plus Jakarta Sans', body: 'Plus Jakarta Sans', hw: 800 },
   { id: 'violet', name: 'Violet Night', bg: { type: 'linear', from: '#1a1033', to: '#3b1d8f', angle: 135 }, title: '#ffffff', text: '#ddd3ff', accent: '#c084fc', heading: 'Plus Jakarta Sans', body: 'Plus Jakarta Sans', hw: 800 },
   { id: 'midnight', name: 'Midnight', bg: { type: 'color', color: '#0f0f14' }, title: '#ffffff', text: '#b9b8c6', accent: '#8b5cf6', heading: 'Montserrat', body: 'Inter', hw: 900 },
   { id: 'sunday', name: 'Sunday', bg: { type: 'color', color: '#f7f1e8' }, title: '#2b2118', text: '#5b4a3c', accent: '#b45309', heading: 'Playfair Display', body: 'Lato', hw: 700 },
@@ -25,6 +26,16 @@ const THEMES = [
   { id: 'sunrise', name: 'Sunrise', bg: { type: 'linear', from: '#ff9a62', to: '#ff4f81', angle: 135 }, title: '#ffffff', text: '#fff1ea', accent: '#fff3b0', heading: 'Poppins', body: 'Poppins', hw: 800 },
 ];
 const themeById = (id) => THEMES.find((t) => t.id === id) || THEMES[0];
+/* text colors that read well on a background: dark text on light slides, light text on dark ones */
+function bgIsDark(bg) {
+  if (!bg) return false;
+  if (bg.type === 'image') return true; // words on photos are usually white
+  const c = bg.type === 'linear' || bg.type === 'radial' ? bg.from : bg.color;
+  return luminance(c || '#ffffff') < 0.45;
+}
+function themeForBg(bg) { return themeById(bgIsDark(bg) ? 'dark' : 'oholio'); }
+/* new presentations start with white slides in light mode and dark slides in dark mode */
+function startTheme() { return Theme.resolved() === 'dark' ? 'dark' : 'oholio'; }
 
 function defaultTextStyle(over = {}) {
   return { font: 'Plus Jakarta Sans', size: 24, weight: 400, italic: false, underline: false, strike: false, color: '#17161d', align: 'left', valign: 'top', lh: 1.25, ls: 0, caps: 'none', ...over };
@@ -183,7 +194,7 @@ const LAYOUTS = [
   { id: 'big', name: 'Big number', icon: 'big' },
   { id: 'blank', name: 'Blank', icon: 'blank' },
 ];
-function newDoc({ w = 1920, h = 1080, theme = 'oholio' } = {}) {
+function newDoc({ w = 1920, h = 1080, theme = startTheme() } = {}) {
   const t = themeById(theme);
   const doc = { v: DOC_VERSION, app: APP_NAME, size: { w, h }, theme: { id: t.id }, slides: [] };
   doc.slides.push(newSlide(doc, 'title', t));
