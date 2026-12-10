@@ -1,9 +1,5 @@
-- Fixed: the app opens again after you close its window, and opening a PowerPoint file opens the app
-- Fixed: black and white screen in the show, plus a small bar (move the mouse) with back, next, black, white and End
-- New: Photos (free Unsplash photos) and Uploads (every picture you've added, ready to use again); Elements is now Icons
-- New slides start white in light mode and dark in dark mode; themes are gone; auto-save switch and New slide in the ☰ menu
-- The design panel's menu now floats on the board as a pill; the show uses real full screen, so the Mac window buttons appear at the top
-- Every font on your computer works, in all its weights, in the editor, the show, exports and thumbnails
-- The phone remote in the left menu has a phone icon
+- One menu on the board: Text, Photos, Shape, Icons, Chart, Table and Uploads now sit with Design, Animate, Transition and Layers in a single pill at the top middle of the slide area
+- The purple + in the dashboard's left menu starts a new presentation (it replaces the search button)
+- The slide sits a little lower so the menu never covers it
 
 Download: https://mjdesigns-dev.github.io/oholio-slides/

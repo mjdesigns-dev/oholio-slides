@@ -20,7 +20,7 @@ const Home = {
     root.innerHTML = '';
     const rail = el('nav', { class: 'home-rail', 'aria-label': 'Menu' },
       el('button', { class: 'rail-logo', title: 'Oholio Slides', onclick: () => this.go('dashboard'), html: logoImg('rail-logo-img') }),
-      this.railBtn('search', 'Search', () => { this.go(this.view === 'settings' ? 'presentations' : this.view); setTimeout(() => $('#homeSearch')?.focus(), 30); }),
+      this.railBtn('plus', 'New presentation', () => App.newDeck(), false, '', 'rail-new'),
       this.railBtn('grid', 'Dashboard', () => this.go('dashboard'), this.view === 'dashboard'),
       this.railBtn('deck', 'Presentations', () => this.go('presentations'), this.view === 'presentations'),
       this.railBtn('phone', 'Phone remote', () => Remote.dialog()),
@@ -33,8 +33,8 @@ const Home = {
     else this.dashboard(main);
     root.append(el('div', { class: 'home-shell' }, rail, main));
   },
-  railBtn(ic, title, fn, on = false, badge = '') {
-    const b = el('button', { class: 'rail-btn' + (on ? ' on' : ''), title, 'aria-label': title, html: icon(ic, 19) });
+  railBtn(ic, title, fn, on = false, badge = '', cls = '') {
+    const b = el('button', { class: 'rail-btn' + (on ? ' on' : '') + (cls ? ' ' + cls : ''), title, 'aria-label': title, html: icon(ic, ic === 'plus' ? 22 : 19, ic === 'plus' ? 2.2 : undefined) });
     if (badge) b.append(el('span', { class: 'rail-badge' }));
     b.onclick = fn;
     return b;

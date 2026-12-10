@@ -61,7 +61,6 @@ const Editor = {
             <button class="doc-sub" id="saveState" title="Saved automatically"></button>
           </div>
         </div>
-        <nav class="ed-tools" aria-label="Insert">${tools.map(([id, label, ic]) => `<button class="tool-btn" data-tool="${id}">${icon(ic, 21)}<span>${label}</span></button>`).join('')}</nav>
         <div class="ed-right">
           <button class="icon-btn" id="undoBtn" title="Undo (${MOD}Z)" aria-label="Undo">${icon('undo')}</button>
           <button class="icon-btn" id="redoBtn" title="Redo (${MOD}⇧Z)" aria-label="Redo">${icon('redo')}</button>
@@ -87,11 +86,13 @@ const Editor = {
               </div>
             </div>
             <div class="overlay-clip" id="overlayClip"><div class="overlay" id="overlay"></div></div>
-            <nav class="board-pill" id="edRail" aria-label="Panels">
-              <button class="rail-dot" data-tab="design" title="Design">${icon('design', 19)}<span>Design</span></button>
-              <button class="rail-dot" data-tab="animate" title="Animate">${icon('motion', 19)}<span>Animate</span></button>
-              <button class="rail-dot" data-tab="transition" title="Transition">${icon('transition', 19)}<span>Transition</span></button>
-              <button class="rail-dot" data-tab="layers" title="Layers">${icon('layers', 19)}<span>Layers</span></button>
+            <nav class="board-pill" id="edRail" aria-label="Add things and design">
+              ${tools.map(([id, label, ic]) => `<button class="rail-dot pill-tool" data-tool="${id}" aria-label="${label}">${icon(ic, 19)}<span>${label}</span></button>`).join('')}
+              <i class="pill-sep"></i>
+              <button class="rail-dot" data-tab="design" aria-label="Design">${icon('design', 19)}<span>Design</span></button>
+              <button class="rail-dot" data-tab="animate" aria-label="Animate">${icon('motion', 19)}<span>Animate</span></button>
+              <button class="rail-dot" data-tab="transition" aria-label="Transition">${icon('transition', 19)}<span>Transition</span></button>
+              <button class="rail-dot" data-tab="layers" aria-label="Layers">${icon('layers', 19)}<span>Layers</span></button>
             </nav>
           </div>
           <div class="notes-panel" id="notesPanel" hidden>
@@ -116,7 +117,7 @@ const Editor = {
     $('#docName').addEventListener('change', () => this.rename($('#docName').value));
     $('#docName').addEventListener('keydown', (e) => { if (e.key === 'Enter' || e.key === 'Escape') e.target.blur(); e.stopPropagation(); });
     $('#saveState').onclick = () => this.save(true);
-    $$('.tool-btn', root).forEach((b) => b.addEventListener('click', () => Insert.tool(b.dataset.tool, b)));
+    $$('.pill-tool', root).forEach((b) => b.addEventListener('click', () => Insert.tool(b.dataset.tool, b)));
     $('#undoBtn').onclick = () => this.undo();
     $('#redoBtn').onclick = () => this.redo();
     $('#edTheme').onclick = () => Theme.toggle();
@@ -134,7 +135,7 @@ const Editor = {
       { label: 'Fit slide', onClick: () => this.zoomFit() }, '-',
       ...[50, 75, 100, 150, 200].map((z) => ({ label: z + '%', onClick: () => this.setZoom(z / 100) })),
     ], { placement: 'above' });
-    $$('.rail-dot', root).forEach((b) => b.addEventListener('click', () => { this.tab = b.dataset.tab; Panel.render(); this.syncRail(); }));
+    $$('.rail-dot[data-tab]', root).forEach((b) => b.addEventListener('click', () => { this.tab = b.dataset.tab; Panel.render(); this.syncRail(); }));
     this.syncRail();
     this.bindStage();
     this.bindSlideList();
@@ -143,7 +144,7 @@ const Editor = {
     $('#edTheme').innerHTML = icon(Theme.resolved() === 'dark' ? 'sun' : 'moon');
     if (store.get('notesOpen', false)) $('#notesPanel').hidden = false;
   },
-  syncRail() { $$('#edRail .rail-dot').forEach((b) => b.classList.toggle('on', b.dataset.tab === this.tab)); },
+  syncRail() { $$('#edRail .rail-dot[data-tab]').forEach((b) => b.classList.toggle('on', b.dataset.tab === this.tab)); },
   fileMenu(anchor) {
     openMenu(anchor, [
       { label: 'New slide', icon: 'plus', key: MOD + '⇧N', onClick: () => this.addSlide() },
@@ -304,8 +305,9 @@ const Editor = {
   zoomFit() {
     const c = $('#edCanvas');
     if (!c || !this.doc) return;
-    const pad = 56;
-    const z = Math.min((c.clientWidth - pad * 2) / this.doc.size.w, (c.clientHeight - pad * 2) / this.doc.size.h);
+    // room around the slide, and the pill menu across the top of the board
+    const padX = 56, padY = 36, top = parseFloat(getComputedStyle(c).paddingTop) || 0;
+    const z = Math.min((c.clientWidth - padX * 2) / this.doc.size.w, (c.clientHeight - top - padY * 2) / this.doc.size.h);
     this.zoom = clamp(z, 0.05, 4);
     this.fit = true;
     this.applyZoom();
