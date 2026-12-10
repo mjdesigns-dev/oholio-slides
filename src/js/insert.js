@@ -1,0 +1,279 @@
+/* Oholio Slides — the insert tools in the top bar: Text, Media, Shape, Elements, Chart, Table, Link */
+'use strict';
+
+const QUICK_ICONS = ['mdi:cross', 'mdi:church', 'mdi:book-open-variant', 'mdi:hands-pray', 'ph:heart-fill', 'ph:star-fill', 'mdi:music', 'mdi:microphone', 'ph:calendar-blank', 'ph:map-pin-fill', 'ph:phone-fill', 'ph:envelope-simple-fill', 'ph:arrow-right-bold', 'ph:check-circle-fill', 'ph:lightbulb-fill', 'ph:users-three-fill', 'mdi:baby-face-outline', 'ph:coffee-fill', 'mdi:dove', 'ph:sun-fill', 'ph:globe-hemisphere-west-fill', 'ph:gift-fill', 'mdi:youtube', 'mdi:instagram', 'mdi:facebook', 'ph:wifi-high-bold', 'ph:hand-heart-fill', 'mdi:fire'];
+
+const Insert = {
+  tool(id, anchor) {
+    if (!Editor.doc) return;
+    Editor.endEdit();
+    if (id === 'text') return this.textMenu(anchor);
+    if (id === 'media') return this.mediaMenu(anchor);
+    if (id === 'shape') return this.shapeMenu(anchor);
+    if (id === 'elements') return this.elementsMenu(anchor);
+    if (id === 'chart') return this.chartMenu(anchor);
+    if (id === 'table') return this.tableMenu(anchor);
+    if (id === 'link') return this.link();
+  },
+  center(w, h, at) {
+    const W = Editor.doc.size.w, H = Editor.doc.size.h;
+    const cx = at ? at.x : W / 2, cy = at ? at.y : H / 2;
+    let x = Math.round(clamp(cx - w / 2, -w / 2, W - w / 2)), y = Math.round(clamp(cy - h / 2, -h / 2, H - h / 2));
+    // step new things down and right when something already sits in the same spot
+    const taken = (px, py) => Editor.slide().els.some((e) => e.type !== 'line' && Math.abs(e.x - px) < 8 && Math.abs(e.y - py) < 8);
+    for (let i = 0; i < 12 && !at && taken(x, y); i++) { x += 40; y += 40; }
+    return { x, y };
+  },
+  themeText() { return themeById(Editor.doc.theme?.id); },
+  /* new text matches what's already on the slide when it can */
+  text(kind = 'body') {
+    const t = this.themeText();
+    const W = Editor.doc.size.w;
+    const s = Editor.slide();
+    const bg = s.bg || {};
+    const dark = luminance(bg.color || bg.from || '#ffffff') < 0.45 || bg.type === 'image';
+    const ink = (c) => (dark && luminance(c) < 0.5 ? '#ffffff' : !dark && luminance(c) > 0.7 ? '#17161d' : c);
+    const spec = {
+      heading: { text: 'Add a heading', size: 54, weight: t.hw, font: t.heading, color: ink(t.title), w: W * 0.6 },
+      sub: { text: 'Add a subheading', size: 32, weight: 600, font: t.body, color: ink(t.title), w: W * 0.5 },
+      body: { text: 'Add a little bit of body text', size: 22, weight: 400, font: t.body, color: ink(t.text), w: W * 0.42 },
+    }[kind];
+    if (!fontInfo(spec.font).weights.includes(spec.weight)) spec.weight = fontInfo(spec.font).weights.reduce((a, b) => (Math.abs(b - spec.weight) < Math.abs(a - spec.weight) ? b : a));
+    const h = spec.size * PT * 1.3;
+    const p = this.center(spec.w, h);
+    const e = makeText(p.x, p.y, spec.w, h, spec.text, { font: spec.font, size: spec.size, weight: spec.weight, color: spec.color, align: 'center', lh: 1.2 });
+    Editor.addElement(e, { edit: true });
+    requestAnimationFrame(() => { Editor.measure(e); Editor.renderOverlay(); });
+  },
+  textMenu(anchor) {
+    const box = el('div', { class: 'text-pop' });
+    const t = this.themeText();
+    const b = (kind, label, css) => el('button', { class: 'text-add text-add-' + kind, style: css, onclick: () => { closePopover(); this.text(kind); } }, label);
+    box.append(
+      b('heading', 'Add a heading', { fontFamily: fontStack(t.heading), fontWeight: t.hw }),
+      b('sub', 'Add a subheading', { fontFamily: fontStack(t.body) }),
+      b('body', 'Add a little bit of body text', { fontFamily: fontStack(t.body) }),
+      el('p', { class: 'help' }, 'Tip: press T to add text, and double-click any text to edit it.'));
+    openPopover(anchor, box, { cls: 'pop-insert', width: 300, placement: 'below-center' });
+  },
+  /* ---------- media ---------- */
+  mediaMenu(anchor) {
+    const box = el('div', { class: 'media-pop' });
+    box.append(el('button', { class: 'btn btn-primary btn-block', onclick: () => { closePopover(); this.pickFiles(); } }, icon('upload', 16), 'Upload from your computer'),
+      el('p', { class: 'help' }, 'Pictures (JPG, PNG, GIF, WebP, SVG) and videos (MP4, MOV, WebM). You can also drag them onto the slide.'));
+    const used = [...Media.map.values()].filter((m) => m.kind === 'image' || m.kind === 'video');
+    if (used.length) {
+      const g = el('div', { class: 'media-grid' });
+      for (const m of used.slice(-24).reverse()) {
+        const t = m.kind === 'video' ? el('video', { src: m.url + '#t=0.1', muted: true, preload: 'metadata' }) : el('img', { src: m.url, alt: '', draggable: 'false' });
+        const b = el('button', { class: 'media-tile', title: 'Add again' }, t, m.kind === 'video' ? el('span', { class: 'media-badge', html: icon('play', 12) }) : null);
+        b.onclick = () => { closePopover(); this.placeMedia(m.id); };
+        g.append(b);
+      }
+      box.append(el('div', { class: 'pop-sub' }, 'In this presentation'), g);
+    }
+    openPopover(anchor, box, { cls: 'pop-insert', width: 320, placement: 'below-center' });
+  },
+  input(accept, multiple, cb) {
+    const inp = el('input', { type: 'file', accept, multiple: multiple || null, style: { display: 'none' } });
+    inp.onchange = () => { const files = [...inp.files]; inp.remove(); if (files.length) cb(files); };
+    document.body.append(inp);
+    inp.click();
+  },
+  pickFiles() { this.input('image/*,video/*,.pptx', true, (files) => this.files(files)); },
+  pickImage(targetId) {
+    const e = Editor.get(targetId);
+    const accept = e?.type === 'video' ? 'video/*' : 'image/*,video/*';
+    this.input(accept, false, async ([f]) => {
+      const mime = f.type || mimeFromName(f.name);
+      if (!/^(image|video)\//.test(mime)) return toast('That isn’t a picture or video Oholio Slides can use.', 'error');
+      const id = await Media.add(await fileToBytes(f), mime);
+      const x = Editor.get(targetId);
+      if (!x) return;
+      const m = Media.get(id);
+      if (m.kind === 'video' && x.type === 'image') { x.type = 'video'; x.autoplay = true; }
+      if (m.kind === 'image' && x.type === 'video') x.type = 'image';
+      x.media = id; x.fit = { zoom: 1, cx: 0.5, cy: 0.5 };
+      Editor.commit(); Editor.renderEl(x.id); Editor.renderOverlay(); Panel.render();
+    });
+  },
+  pickBackground() {
+    this.input('image/*', false, async ([f]) => {
+      const mime = f.type || mimeFromName(f.name);
+      if (!mime.startsWith('image/')) return toast('Pick a picture for the background.', 'error');
+      const id = await Media.add(await fileToBytes(f), mime);
+      const s = Editor.slide();
+      s.bg = { type: 'image', media: id, color: s.bg?.color || '#000000', dim: s.bg?.dim || 0, fit: 'cover' };
+      Editor.commit(); Editor.renderStage(); Panel.render();
+    });
+  },
+  async files(files, at) {
+    for (const f of files) {
+      const name = f.name || '';
+      if (/\.pptx$/i.test(name)) {
+        if (await confirmBox('Add slides from PowerPoint?', `Add the slides from “${name}” to the end of this presentation?`, 'Add slides')) await PptxImport.appendFile(f);
+        continue;
+      }
+      if (/\.(heic|heif)$/i.test(name)) { toast('HEIC photos from iPhones aren’t supported yet. Export them as JPG first.', 'error', 5000); continue; }
+      const mime = f.type || mimeFromName(name);
+      if (!/^(image|video)\//.test(mime)) { toast(`“${name}” isn’t a picture or video Oholio Slides can use.`, 'error'); continue; }
+      // dropped on a picture placeholder: fill it
+      const target = at && Editor.slide().els.slice().reverse().find((e) => (e.type === 'image' || e.type === 'video') && !e.locked && at.x >= e.x && at.x <= e.x + e.w && at.y >= e.y && at.y <= e.y + e.h);
+      const id = await Media.add(await fileToBytes(f), mime);
+      if (target && (!target.media || files.length === 1)) {
+        const m = Media.get(id);
+        target.type = m.kind === 'video' ? 'video' : 'image';
+        target.media = id; target.fit = { zoom: 1, cx: 0.5, cy: 0.5 };
+        Editor.commit(); Editor.renderEl(target.id); Editor.select([target.id]);
+      } else this.placeMedia(id, at);
+      at = at ? { x: at.x + 40, y: at.y + 40 } : null;
+    }
+  },
+  placeMedia(id, at) {
+    const m = Media.get(id);
+    if (!m) return;
+    const W = Editor.doc.size.w, H = Editor.doc.size.h;
+    const nw = m.w || 1200, nh = m.h || 800;
+    const s = Math.min((W * 0.6) / nw, (H * 0.6) / nh, 1.5);
+    const w = Math.round(nw * s), h = Math.round(nh * s);
+    const p = this.center(w, h, at);
+    const e = m.kind === 'video' ? makeVideo(id, p.x, p.y, w, h) : makeImage(id, p.x, p.y, w, h);
+    Editor.addElement(e);
+  },
+  /* ---------- shapes and lines ---------- */
+  shapeMenu(anchor) {
+    const box = el('div', { class: 'shape-pop' });
+    const lines = el('div', { class: 'shape-grid' },
+      el('button', { class: 'shape-tile', title: 'Line', html: icon('line', 24, 2), onclick: () => { closePopover(); this.line('none'); } }),
+      el('button', { class: 'shape-tile', title: 'Arrow', html: icon('arrowLine', 24, 2), onclick: () => { closePopover(); this.line('arrow'); } }),
+      el('button', { class: 'shape-tile', title: 'Dashed line', html: '<svg width="24" height="24" viewBox="0 0 24 24"><path d="M4 20L20 4" stroke="currentColor" stroke-width="2" stroke-dasharray="3 3" stroke-linecap="round"/></svg>', onclick: () => { closePopover(); this.line('none', 'dash'); } }));
+    const g = el('div', { class: 'shape-grid' });
+    for (const s of SHAPES) { const b = el('button', { class: 'shape-tile', title: s.name, html: shapeIconSvg(s.id, 26) }); b.onclick = () => { closePopover(); this.shape(s.id); }; g.append(b); }
+    box.append(el('div', { class: 'pop-sub' }, 'Lines'), lines, el('div', { class: 'pop-sub' }, 'Shapes'), g);
+    openPopover(anchor, box, { cls: 'pop-insert', width: 292, placement: 'below-center' });
+  },
+  shape(kind) {
+    const t = this.themeText();
+    const W = Editor.doc.size.w, H = Editor.doc.size.h;
+    const sz = Math.round(Math.min(W, H) * 0.3);
+    const wide = ['arrowRight', 'arrowLeft', 'chevron', 'parallelogram', 'trapezoid', 'pill', 'banner', 'speech'].includes(kind);
+    const w = wide ? Math.round(sz * 1.6) : sz, h = ['arrowUp', 'arrowDown', 'arch'].includes(kind) ? Math.round(sz * 1.3) : sz;
+    const p = this.center(w, h);
+    const e = makeShape(kind, p.x, p.y, w, h, { fill: { type: 'solid', color: t.accent }, stroke: { color: t.accent, width: 0, dash: 'solid' } });
+    e.style = defaultTextStyle({ font: t.body, color: luminance(t.accent) > 0.6 ? '#17161d' : '#ffffff', align: 'center', valign: 'middle', size: 24 });
+    Editor.addElement(e);
+  },
+  line(end = 'none', dash = 'solid') {
+    const W = Editor.doc.size.w, H = Editor.doc.size.h;
+    const s = Editor.slide();
+    const dark = luminance(s.bg?.color || s.bg?.from || '#ffffff') < 0.45 || s.bg?.type === 'image';
+    const e = makeLine(W * 0.35, H / 2, W * 0.65, H / 2, { end, stroke: { color: dark ? '#ffffff' : '#17161d', width: 6, dash } });
+    Editor.addElement(e);
+  },
+  /* ---------- elements: free icons (same library as Oholio Design) ---------- */
+  elementsMenu(anchor) {
+    const box = el('div', { class: 'icons-pop' });
+    const input = el('input', { type: 'search', class: 'font-search', placeholder: 'Search icons: cross, music, calendar…', spellcheck: 'false' });
+    const grid = el('div', { class: 'icon-grid' });
+    const note = el('p', { class: 'help' });
+    box.append(el('div', { class: 'font-search-wrap', html: icon('search', 15) }, input), grid, note);
+    openPopover(anchor, box, { cls: 'pop-insert', width: 340, placement: 'below-center' });
+    const show = async (ids) => {
+      grid.innerHTML = '';
+      if (!Native?.icons) { note.textContent = 'Icons need the desktop app.'; return; }
+      const r = await Native.icons({ op: 'get', ids });
+      if (!r.ok) { note.textContent = r.error; return; }
+      note.textContent = '';
+      for (const id of ids) {
+        const ic = r.icons[id];
+        if (!ic) continue;
+        const b = el('button', { class: 'icon-tile', title: id.split(':')[1].replace(/-/g, ' '), html: `<svg viewBox="0 0 ${ic.width} ${ic.height}" width="28" height="28">${ic.body}</svg>` });
+        b.onclick = () => { closePopover(); this.icon({ ...ic, id }); };
+        grid.append(b);
+      }
+      if (!grid.children.length) note.textContent = 'No icons found. Try another word.';
+    };
+    let seq = 0;
+    const search = debounce(async () => {
+      const q = input.value.trim();
+      const mine = ++seq;
+      if (!q) return show(QUICK_ICONS);
+      note.textContent = 'Searching…';
+      const r = await Native?.icons({ op: 'search', q, limit: 64 });
+      if (mine !== seq) return;
+      if (!r?.ok) { note.textContent = r?.error || 'Search isn’t available.'; return; }
+      show(r.icons.slice(0, 64));
+    }, 300);
+    input.addEventListener('input', search);
+    input.addEventListener('keydown', (k) => k.stopPropagation());
+    setTimeout(() => input.focus(), 30);
+    show(QUICK_ICONS);
+  },
+  icon(ic) {
+    const t = this.themeText();
+    const size = Math.round(Math.min(Editor.doc.size.w, Editor.doc.size.h) * 0.18);
+    const p = this.center(size, size);
+    Editor.addElement(makeIcon(ic, p.x, p.y, size, t.accent));
+  },
+  /* ---------- charts and tables ---------- */
+  chartMenu(anchor) {
+    const box = el('div', { class: 'chart-kinds' });
+    for (const k of CHART_KINDS) {
+      const b = el('button', { class: 'chart-kind' }, el('span', { html: chartKindIcon(k.id) }), el('span', {}, k.name));
+      b.onclick = () => { closePopover(); this.chart(k.id); };
+      box.append(b);
+    }
+    openPopover(anchor, el('div', { class: 'chart-pop' }, el('div', { class: 'pop-sub' }, 'Add a chart'), box), { cls: 'pop-insert', width: 280, placement: 'below-center' });
+  },
+  chart(kind) {
+    const W = Editor.doc.size.w, H = Editor.doc.size.h;
+    const w = Math.round(W * 0.55), h = Math.round(H * 0.55);
+    const p = this.center(w, h);
+    const t = this.themeText();
+    const e = makeChart(kind, p.x, p.y, w, h);
+    const s = Editor.slide();
+    const dark = luminance(s.bg?.color || s.bg?.from || '#ffffff') < 0.45;
+    e.style.font = t.body; e.style.color = dark ? '#e9e7f3' : '#3d3b4a';
+    e.series[0].color = t.accent;
+    Editor.addElement(e);
+    toast('Click Edit data in the panel to type your numbers.', 'info', 3000);
+  },
+  tableMenu(anchor) {
+    const box = el('div', { class: 'table-pop' });
+    const label = el('div', { class: 'pop-sub' }, 'Add a table');
+    const g = el('div', { class: 'table-pick' });
+    const N = 8;
+    for (let r = 0; r < N; r++) for (let c = 0; c < N; c++) {
+      const cell = el('button', { class: 'tp-cell', 'data-r': r, 'data-c': c });
+      cell.onmouseenter = () => { $$('.tp-cell', g).forEach((x) => x.classList.toggle('on', +x.dataset.r <= r && +x.dataset.c <= c)); label.textContent = `${c + 1} × ${r + 1} table`; };
+      cell.onclick = () => { closePopover(); this.table(r + 1, c + 1); };
+      g.append(cell);
+    }
+    box.append(label, g);
+    openPopover(anchor, box, { cls: 'pop-insert', placement: 'below-center' });
+  },
+  table(rows, cols) {
+    rows = Math.max(2, rows);
+    const W = Editor.doc.size.w;
+    const w = Math.round(Math.min(W * 0.8, cols * 300)), rh = 64;
+    const h = rows * rh;
+    const p = this.center(w, h);
+    const t = this.themeText();
+    const e = makeTable(rows, cols, p.x, p.y, w, h, { font: t.body, headerFill: t.accent });
+    Editor.addElement(e);
+  },
+  link() {
+    if (!Editor.sel.length) { toast('Select some text, a picture or a shape first, then add a link to it.', 'info', 3600); return; }
+    Editor.tab = 'design'; Editor.syncRail(); Panel.render();
+    const root = Panel.root();
+    const secs = $$('.sec', root);
+    const linkSec = secs.find((s) => /Link/.test(s.querySelector('.sec-head')?.textContent || ''));
+    if (linkSec) {
+      linkSec.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      linkSec.classList.add('flash');
+      setTimeout(() => linkSec.classList.remove('flash'), 1200);
+      const web = $$('.seg-btn', linkSec).find((b) => b.textContent === 'Website');
+      if (web && !Editor.selected()[0].link) web.click();
+    }
+  },
+};

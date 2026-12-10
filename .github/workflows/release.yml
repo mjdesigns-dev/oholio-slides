@@ -1,0 +1,113 @@
+# Builds Oholio Slides for Mac and Windows and publishes it on the Releases page.
+# Runs whenever package.json changes on main. If that version hasn't been released yet, it builds it and
+# publishes it as a release named v<version>, with RELEASE_NOTES.md as the notes (the app shows them in its
+# update notice). It can also be started by hand from the Actions tab (Build and release > Run workflow).
+name: Build and release
+
+on:
+  push:
+    branches: [main]
+    paths: ['package.json', '.github/workflows/release.yml']
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.v.outputs.version }}
+      exists: ${{ steps.v.outputs.exists }}
+    steps:
+      - uses: actions/checkout@v7
+      - id: v
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          V=$(node -p "require('./package.json').version")
+          echo "version=$V" >> "$GITHUB_OUTPUT"
+          if gh release view "v$V" >/dev/null 2>&1; then
+            echo "exists=true" >> "$GITHUB_OUTPUT"
+            echo "Version $V is already released, nothing to build."
+          else
+            echo "exists=false" >> "$GITHUB_OUTPUT"
+            echo "Building version $V."
+          fi
+
+  build:
+    needs: check
+    if: needs.check.outputs.exists == 'false'
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # macOS 26 has Xcode 26, which turns build/icon.icon into the icon macOS Tahoe draws without a gray tile
+          - os: macos-26
+            target: --mac
+          - os: windows-latest
+            target: --win
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - name: Build the app
+        run: npx electron-builder ${{ matrix.target }} --publish never
+        env:
+          CSC_IDENTITY_AUTO_DISCOVERY: 'false'
+      - name: Check the Mac files
+        if: runner.os == 'macOS'
+        run: |
+          ls -la dist
+          test -f dist/Oholio-Slides-Mac.dmg
+          test -f dist/Oholio-Slides-Mac.zip
+          grep -q "Oholio-Slides-Mac.zip" dist/latest-mac.yml
+          # the Tahoe icon must be in the app, or macOS shows it on a gray tile
+          APP="dist/mac-arm64/Oholio Slides.app/Contents"
+          test -f "$APP/Resources/Assets.car"
+          test -f "$APP/Resources/icon.icns"
+          test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIconName' "$APP/Info.plist")" = "Icon"
+      - name: Check the Windows files
+        if: runner.os == 'Windows'
+        shell: bash
+        run: |
+          ls -la dist
+          test -f dist/Oholio-Slides-Setup.exe
+          grep -q "Oholio-Slides-Setup.exe" dist/latest.yml
+      - uses: actions/upload-artifact@v7
+        with:
+          name: installer-${{ matrix.os }}
+          if-no-files-found: error
+          path: |
+            dist/*.dmg
+            dist/*.zip
+            dist/*.exe
+            dist/*.blockmap
+            dist/latest*.yml
+
+  release:
+    needs: [check, build]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          path: out
+          merge-multiple: true
+      - name: Publish the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          VERSION: ${{ needs.check.outputs.version }}
+        run: |
+          ls -la out
+          gh release create "v$VERSION" out/* \
+            --target "$GITHUB_SHA" \
+            --title "Oholio Slides $VERSION" \
+            --latest \
+            --notes-file RELEASE_NOTES.md

@@ -1,0 +1,85 @@
+# Oholio Slides
+
+**Present with purpose.** A desktop presentation app for the Mac and Windows, in the Oholio family: PowerPoint- and Canva-style slides, animations, PowerPoint import and export, and a phone remote like Oholio Present's. Made by [MJ Designs](https://mjdesigns.media).
+
+**Download:** https://mjdesigns-dev.github.io/oholio-slides/
+
+## Install it
+
+On the download page, click **Download for Mac** (Apple silicon Macs, macOS 12 or later) or **Download for Windows** (Windows 10 and 11).
+
+- **Mac:** open **Oholio-Slides-Mac.dmg** from Downloads and drag **Oholio Slides** onto **Applications**. Open it from Applications. The first time, your Mac says it can't verify the app: click **Done**, then go to **System Settings › Privacy & Security**, scroll down, click **Open Anyway** and enter your Mac password. After that it opens normally.
+- **Windows:** open **Oholio-Slides-Setup.exe** from Downloads. If a blue box says **Windows protected your PC**, click **More info**, then **Run anyway**. It installs and opens by itself.
+
+## Updates
+
+Every time it opens, Oholio Slides asks GitHub for a newer version. When there is one, a notice appears at the bottom right with what's new: **Update now** downloads it, checks it matches the release exactly, swaps it in and reopens the app (your work is saved first). **Later** hides it until the next launch. **Settings › Updates** and **Oholio Slides › Check for Updates…** in the menu bar do the same.
+
+The one-click update on the Mac works when the app is in your Applications folder. On Windows, **Update now** downloads the new installer and runs it quietly.
+
+## Putting out a new version
+
+1. Change `"version"` in `package.json` (for example to `0.2.0`).
+2. Write what changed in `RELEASE_NOTES.md`, one line per change starting with `- `. The first four lines show in the app's update notice.
+3. Commit and push to `main`. Because `package.json` changed, the **Build and release** action builds the Mac and Windows apps on GitHub (about 10 to 15 minutes) and publishes the new version on the Releases page.
+4. The download page always links the newest release, and installed copies see it the next time they open.
+
+## Where presentations are kept
+
+In one folder, **iCloud Drive › Oholio Slides** when iCloud Drive is on (otherwise **Documents › Oholio Slides**):
+
+- `Oholio Slides/*.oslides`: your presentations, one file each. A `.oslides` file is a zip with `presentation.json` and the pictures and videos it uses (`media/`).
+- `Oholio Slides/App Data/`: the library list and thumbnails. Leave this folder as it is.
+
+**Settings › Where presentations are kept** moves them to iCloud Drive, Documents or any folder you choose. Opening a `.oslides` file from Finder adds it to your list where it is. Opening a PowerPoint file makes a new Oholio Slides presentation from it and leaves the `.pptx` untouched.
+
+## What it does
+
+- **Dashboard:** welcome, new presentations in Widescreen 16:9, Standard 4:3, Square, Portrait, Story or a custom size, open PowerPoint, your presentations with thumbnails, search and sort. Left menu: Search, Dashboard, Presentations, Phone remote, Light and dark, Settings.
+- **Editor:** slide list with Add Slide (layouts: Title, Title and text, Section, Two columns, Picture and text, Quote or verse, Big number, Blank), drag to reorder, hide slides. Insert Text, Media (pictures and videos), Shapes and lines, Elements (free icons, the same library as Oholio Design), Charts, Tables and Links. Move, resize, rotate, snap to the slide and other things, align, layers, lock, copy and paste, undo. Speaker notes under the slide.
+- **Design panel** (right): fonts (Oholio fonts plus every font on your computer), weights, sizes, colors, bold/italic/underline on selected words, alignment, lists, spacing, text shadow, outline and glow, text box backgrounds; shape fill, gradients, borders, corners; picture move & crop, zoom, frames (circle, arch, hexagon and more), borders and adjustments; slide backgrounds (color, gradient, picture with darken and blur) and themes.
+- **Animate:** entrance, emphasis and exit effects for anything on a slide, On click / With previous / After previous, duration, delay, direction, a reorderable order list, and previews.
+- **Transitions:** Fade, Fade through black, Push, Wipe, Cover, Uncover, Zoom, Flip and Blur, plus moving on automatically after a time and looping (for announcement loops).
+- **Present:** the **Present** button at the top right. With a second screen, the slides go full screen there and the presenter view (current and next slide, notes, timer, clock, slide strip) shows on your screen. Keyboard: → Space click for next, ← for back, B / W for black or white, a number then Enter to jump, Esc to end.
+- **Phone remote:** Settings › Phone remote (or the phone button in the presenter view): scan the QR code, type the 4-digit code once. Next, back, jump to any slide, black screen, end, your notes and a timer, and Start from the phone.
+- **Export:** PowerPoint (`.pptx`, with notes, transitions and entrance/exit animations), PDF, PNG and JPG (all slides, one slide or a range; pictures at 1× or 2×).
+- **Open PowerPoint:** `.pptx` files with their layouts and masters, text and bullets, shapes (including custom shapes), pictures, videos, tables, charts, SmartArt drawings, backgrounds, speaker notes, transitions and animations.
+
+## Run it from the code (for testing)
+
+```bash
+npm install      # first time only
+npm start        # opens Oholio Slides from this folder
+```
+
+The editor is plain JavaScript with no build step: edit a file in `src/`, then choose View › Reload in the window.
+
+## How it's built
+
+| Piece | Where |
+| --- | --- |
+| App shell, menus, files, library, iCloud folder, updates, phone remote server, drawing slides into pictures and PDFs, presenting windows | `main.js`, `preload.js` |
+| Shared helpers, icons, menus, modals | `src/js/util.js` |
+| Fonts and the font menu | `src/js/fonts.js` |
+| Presentation model, themes, layouts, media, undo | `src/js/model.js` |
+| Drawing slides (shapes, text, pictures, tables, charts) | `src/js/render.js` |
+| Animations and transitions | `src/js/anim.js` |
+| Editor: slide list, canvas, selecting, moving, resizing, text editing | `src/js/editor.js` |
+| Design / Animate / Transition / Layers panel | `src/js/panel.js` |
+| Insert tools in the top bar | `src/js/insert.js` |
+| Dashboard and Settings | `src/js/home.js` |
+| The show, presenter view, phone remote settings | `src/js/player.js`, `src/remote.html` (the page phones open) |
+| Export (PowerPoint, PDF, PNG, JPG) | `src/js/export.js` |
+| Opening PowerPoint files | `src/js/pptx-import.js` |
+| Starting up, menus, the update notice | `src/js/app.js` |
+| Interface styles | `src/index.html`, `src/styles.css` |
+| Download page | `index.html` and `docs/` (GitHub Pages, from the main branch) |
+| Build and release | `.github/workflows/release.yml`, `RELEASE_NOTES.md` |
+| App icons | `build/icon.icon` (Mac, built on macOS 26 with Xcode 26), `build/icon-win.png` (Windows), `build/icon.png` |
+
+## Licensing notes
+
+- **PowerPoint export** uses PptxGenJS (MIT), in `src/vendor/pptxgen.bundle.js` (it includes JSZip, MIT/GPLv3 dual-licensed, used under MIT). The app uses JSZip (MIT) and qrcode (MIT) from npm.
+- **Icons** come from Iconify's public API, limited to sets licensed MIT, Apache 2.0 or ISC.
+- Bundled fonts are SIL Open Font License, packaged from Fontsource. Satoshi is downloaded from Fontshare under the ITF Free Font License and isn't redistributed in this project.
+- Exported PowerPoint files name the fonts you used. A computer that doesn't have a font installed shows a similar one instead.

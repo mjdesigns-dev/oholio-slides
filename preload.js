@@ -1,0 +1,47 @@
+// Oholio Slides — preload: the small, explicit bridge between the window and the computer
+'use strict';
+
+const { contextBridge, ipcRenderer } = require('electron');
+const on = (ch) => (cb) => ipcRenderer.on(ch, (_e, m) => cb(m));
+
+contextBridge.exposeInMainWorld('oholio', {
+  platform: process.platform,
+  saveFile: (opts) => ipcRenderer.invoke('save-file', opts),
+  openFile: (opts) => ipcRenderer.invoke('open-file', opts),
+  chooseFolder: (opts) => ipcRenderer.invoke('choose-folder', opts),
+  writeFile: (dir, name, data) => ipcRenderer.invoke('write-file', { dir, name, data }),
+  revealPath: (p) => ipcRenderer.invoke('reveal-path', p),
+  openExternal: (url) => ipcRenderer.invoke('open-external', url),
+  lib: (req) => ipcRenderer.invoke('lib', req),
+  storage: (req) => ipcRenderer.invoke('storage', req),
+  deckGet: (id) => ipcRenderer.invoke('deck-get', id),
+  deckPush: (req) => ipcRenderer.invoke('deck-push', req),
+  deckHas: (id) => ipcRenderer.invoke('deck-has', id),
+  renderImage: (job) => ipcRenderer.invoke('render-image', job),
+  renderPdf: (job) => ipcRenderer.invoke('render-pdf', job),
+  presentStart: (req) => ipcRenderer.invoke('present-start', req),
+  presentEnd: () => ipcRenderer.invoke('present-end'),
+  presentCmd: (cmd) => ipcRenderer.send('present-cmd', cmd),
+  presentState: (st) => ipcRenderer.send('present-state', st),
+  displays: () => ipcRenderer.invoke('displays'),
+  presentSettings: (s) => ipcRenderer.invoke('present-settings', s),
+  remote: (req) => ipcRenderer.invoke('remote', req),
+  remoteIdle: (st) => ipcRenderer.send('remote-idle', st),
+  update: (req) => ipcRenderer.invoke('update', req),
+  userName: () => ipcRenderer.invoke('user-name'),
+  setUserName: (n) => ipcRenderer.invoke('set-user-name', n),
+  getBrandFont: () => ipcRenderer.invoke('brand-font'),
+  icons: (req) => ipcRenderer.invoke('icons', req),
+  closeOk: () => ipcRenderer.send('close-ok'),
+  ready: () => ipcRenderer.send('renderer-ready'),
+  onMenu: on('menu'),
+  onOpenPath: on('open-path'),
+  onThumb: on('thumb-updated'),
+  onUpdateProgress: on('update-progress'),
+  onPresentEvent: on('present-event'),
+  onPresentCmd: on('present-cmd'),
+  onPresentState: on('present-state'),
+  onRemoteClients: on('remote-clients'),
+  onRemoteGoto: on('remote-goto'),
+  onDisplaysChanged: on('displays-changed'),
+});

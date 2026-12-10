@@ -1,0 +1,199 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover,user-scalable=no">
+<meta name="theme-color" content="#0e0d12">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="Slides Remote">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<link rel="apple-touch-icon" href="/touch-icon.png">
+<link rel="icon" type="image/png" href="/icon.png">
+<title>Oholio Slides Remote</title>
+<style>
+:root{--bg:#0e0d12;--bar:#16151c;--card:#1f1e27;--card2:#282733;--ink:#f4f3f8;--mut:#a6a4b6;--dim:#6f6d80;--line:rgba(244,243,248,.08);--acc:#8b5cf6;--acc2:#c4a5ff;--grad:linear-gradient(135deg,#b46cff 0%,#7c3aed 55%,#5b21d6 100%);--r:14px;--red:#e5484d;--ok:#4cc38a}
+*{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
+html,body{margin:0;height:100%;background:var(--bg)}
+body{color:var(--ink);font:500 16px/1.4 -apple-system,BlinkMacSystemFont,'SF Pro Text','Segoe UI',Roboto,sans-serif;-webkit-font-smoothing:antialiased;overscroll-behavior:none}
+button,input{font:inherit;color:inherit}
+button{cursor:pointer;touch-action:manipulation;user-select:none;-webkit-user-select:none;background:none;border:0;padding:0}
+svg{display:block}
+[hidden]{display:none!important}
+#pin{min-height:100%;display:flex;flex-direction:column;align-items:center;justify-content:center;padding:32px 24px calc(32px + env(safe-area-inset-bottom));text-align:center;gap:18px}
+#pin img{width:72px;height:72px;border-radius:18px}
+#pin h1{margin:0;font-size:24px;letter-spacing:-.02em}
+#pin p{margin:0;color:var(--mut);max-width:22em}
+#pin form{display:flex;flex-direction:column;gap:12px;width:100%;max-width:280px}
+#pin input{height:62px;text-align:center;font-size:30px;font-weight:800;letter-spacing:.4em;padding-left:.4em;border-radius:var(--r);background:var(--card);border:1px solid var(--line);outline:none}
+#pin input:focus{border-color:var(--acc)}
+#pin .go{height:54px;border-radius:var(--r);background:var(--grad);color:#fff;font-weight:700}
+#pin .err{color:var(--red);font-weight:600;min-height:1.4em}
+#app{height:100%;display:flex;flex-direction:column}
+#top{flex:none;display:flex;align-items:center;gap:10px;padding:calc(env(safe-area-inset-top) + 10px) 16px 10px}
+#top img{width:30px;height:30px;border-radius:8px}
+#title{flex:1;min-width:0;font-size:17px;font-weight:700;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.conn{width:9px;height:9px;border-radius:50%;background:var(--ok);flex:none}
+.conn.down{background:#e5b54a;animation:blink 1s infinite}
+@keyframes blink{50%{opacity:.25}}
+#timer{font:700 17px ui-monospace,Menlo,monospace;color:var(--mut);font-variant-numeric:tabular-nums}
+#view{flex:1;overflow-y:auto;padding:0 16px calc(170px + env(safe-area-inset-bottom))}
+.now{position:relative;border-radius:12px;overflow:hidden;background:#000;aspect-ratio:16/9}
+.now img,.next img{position:absolute;inset:0;width:100%;height:100%;object-fit:contain;opacity:0;transition:opacity .2s}
+.now img.ok,.next img.ok{opacity:1}
+.cap{display:flex;align-items:center;justify-content:space-between;gap:10px;margin:10px 2px 14px;color:var(--mut);font-size:14px;font-weight:600}
+.cap b{color:var(--ink)}
+.cap .steps{color:var(--acc2)}
+.row2{display:grid;grid-template-columns:42% 1fr;gap:12px;align-items:start}
+.nextbox .lbl,.notesbox .lbl{font-size:11px;font-weight:800;letter-spacing:.1em;text-transform:uppercase;color:var(--dim);margin:0 0 6px;display:flex;align-items:center;gap:8px}
+.next{position:relative;border-radius:10px;overflow:hidden;background:#000;aspect-ratio:16/9}
+.next .end{position:absolute;inset:0;display:grid;place-items:center;color:var(--dim);font-size:12px;font-weight:700}
+.notes{background:var(--card);border-radius:12px;padding:12px 14px;line-height:1.5;white-space:pre-wrap;min-height:84px;font-size:var(--ns,17px)}
+.notes.empty{color:var(--dim);font-style:italic}
+.nsz{margin-left:auto;display:flex;gap:4px}
+.nsz button{width:28px;height:24px;border-radius:7px;background:var(--card);color:var(--mut);font-weight:800}
+.idle{padding:40px 10px;text-align:center;display:flex;flex-direction:column;gap:14px;align-items:center}
+.idle h2{margin:0;font-size:22px}
+.idle p{margin:0;color:var(--mut)}
+.idle .bigbtn{width:100%;max-width:340px;height:58px;border-radius:var(--r);background:var(--grad);color:#fff;font-weight:800;font-size:17px;display:flex;align-items:center;justify-content:center;gap:10px}
+.idle .softbtn{width:100%;max-width:340px;height:50px;border-radius:var(--r);background:var(--card);font-weight:700}
+.grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px;margin-top:6px}
+.sl{position:relative;border-radius:10px;overflow:hidden;background:#000;aspect-ratio:16/9;outline:2px solid transparent;outline-offset:-2px}
+.sl img{position:absolute;inset:0;width:100%;height:100%;object-fit:contain}
+.sl span{position:absolute;left:6px;bottom:6px;padding:1px 6px;border-radius:5px;background:rgba(0,0,0,.65);font-size:11px;font-weight:800}
+.sl.on{outline-color:var(--acc)}
+#dock{position:fixed;left:0;right:0;bottom:0;background:var(--bar);border-top:1px solid var(--line);padding:12px 14px calc(12px + env(safe-area-inset-bottom));display:grid;grid-template-columns:1fr 1.7fr;grid-template-rows:auto auto;gap:10px}
+#dock .tools{grid-column:1/-1;display:grid;grid-template-columns:repeat(3,1fr);gap:8px}
+#dock .tools button{height:42px;border-radius:12px;background:var(--card);font-size:13px;font-weight:700;display:flex;align-items:center;justify-content:center;gap:6px;color:var(--mut)}
+#dock .tools button.on{background:rgba(139,92,246,.25);color:var(--acc2)}
+#prev,#next{height:84px;border-radius:18px;display:flex;align-items:center;justify-content:center;gap:8px;font-weight:800;font-size:18px}
+#prev{background:var(--card2)}
+#next{background:var(--grad);color:#fff}
+#prev:active,#next:active{transform:scale(.98)}
+svg.i{width:24px;height:24px;stroke:currentColor;fill:none;stroke-width:2.4;stroke-linecap:round;stroke-linejoin:round}
+svg.s{width:18px;height:18px;stroke:currentColor;fill:none;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}
+#sheet{position:fixed;inset:0;z-index:9;background:rgba(0,0,0,.6);display:flex;align-items:flex-end}
+#sheet .in{width:100%;max-height:80vh;overflow-y:auto;border-radius:18px 18px 0 0;background:var(--bar);padding:16px 16px calc(18px + env(safe-area-inset-bottom))}
+#sheet h3{margin:0 0 10px;display:flex;align-items:center;font-size:17px}
+#sheet h3 button{margin-left:auto;color:var(--acc2);font-weight:700;font-size:15px}
+</style>
+</head>
+<body>
+<div id="pin" hidden>
+  <img src="/touch-icon.png" alt="">
+  <h1>Oholio Slides Remote</h1>
+  <p>Type the 4-digit code shown in Oholio Slides (Settings › Phone remote).</p>
+  <form id="pinForm"><input id="pinInput" inputmode="numeric" pattern="[0-9]*" maxlength="8" autocomplete="one-time-code" placeholder="••••"><button class="go" type="submit">Connect</button><div class="err" id="pinErr"></div></form>
+</div>
+<div id="app" hidden>
+  <div id="top"><img src="/touch-icon.png" alt=""><div id="title">Oholio Slides</div><span id="timer"></span><span class="conn" id="conn"></span></div>
+  <div id="view"></div>
+  <div id="dock" hidden>
+    <div class="tools">
+      <button id="slidesBtn"><svg class="s" viewBox="0 0 24 24"><path d="M4 4h7v7H4zM13 4h7v7h-7zM4 13h7v7H4zM13 13h7v7h-7z"/></svg>Slides</button>
+      <button id="blackBtn"><svg class="s" viewBox="0 0 24 24"><path d="M4 5h16v12H4zM8 21h8"/></svg>Black</button>
+      <button id="endBtn"><svg class="s" viewBox="0 0 24 24"><path d="M6 6h12v12H6z"/></svg>End</button>
+    </div>
+    <button id="prev"><svg class="i" viewBox="0 0 24 24"><path d="M15 5l-7 7 7 7"/></svg>Back</button>
+    <button id="next">Next<svg class="i" viewBox="0 0 24 24"><path d="M9 5l7 7-7 7"/></svg></button>
+  </div>
+</div>
+<div id="sheet" hidden><div class="in"><h3>Go to a slide <button id="sheetClose">Done</button></h3><div class="grid" id="sheetGrid"></div></div></div>
+<script>
+(function(){
+  var $=function(s){return document.querySelector(s);};
+  var pin=(location.hash.match(/k=(\d+)/)||[])[1]||localStorage.getItem('oslides-pin')||'';
+  var st=null, es=null, ns=+(localStorage.getItem('oslides-ns')||17), tick=0;
+  function show(id){$('#pin').hidden=id!=='pin';$('#app').hidden=id!=='app';}
+  function q(path){return path+(path.indexOf('?')<0?'?':'&')+'pin='+encodeURIComponent(pin);}
+  function thumb(i){return st&&st.deckId?q('/thumb?d='+encodeURIComponent(st.deckId)+'&i='+i+'&v='+st.ver):'';}
+  function img(box,src){
+    var old=box.querySelector('img');
+    if(old&&old.dataset.src===src)return;
+    var im=new Image();im.dataset.src=src;im.onload=function(){im.classList.add('ok');var o=box.querySelectorAll('img');for(var k=0;k<o.length;k++)if(o[k]!==im)o[k].remove();};
+    im.src=src;box.appendChild(im);
+  }
+  function cmd(a,extra){
+    var body={a:a};for(var k in (extra||{}))body[k]=extra[k];
+    fetch('/cmd',{method:'POST',headers:{'Content-Type':'application/json','x-oholio-pin':pin},body:JSON.stringify(body)}).catch(function(){});
+    if(navigator.vibrate)navigator.vibrate(12);
+  }
+  function fmt(ms){var s=Math.max(0,Math.floor(ms/1000));var m=Math.floor(s/60);return m+':'+String(s%60).padStart(2,'0');}
+  function render(){
+    var v=$('#view');
+    $('#title').textContent=(st&&st.title)||'Oholio Slides';
+    if(!st||!st.presenting){
+      $('#dock').hidden=true;$('#timer').textContent='';
+      v.innerHTML='';
+      var d=document.createElement('div');d.className='idle';
+      if(st&&st.deckId){
+        d.innerHTML='<h2></h2><p>Ready when you are.</p><div class="now" style="width:100%;max-width:420px"></div><button class="bigbtn" id="startHere">Start from slide '+((st.slide||0)+1)+'</button><button class="softbtn" id="startTop">Start from the beginning</button>';
+        d.querySelector('h2').textContent=st.title||'Presentation';
+        v.appendChild(d);
+        img(d.querySelector('.now'),thumb(st.slide||0));
+        $('#startHere').onclick=function(){cmd('start',{here:true});};
+        $('#startTop').onclick=function(){cmd('start');};
+      } else {
+        d.innerHTML='<h2>No presentation open</h2><p>Open a presentation in Oholio Slides on the computer, then come back here.</p>';
+        v.appendChild(d);
+      }
+      return;
+    }
+    $('#dock').hidden=false;
+    $('#blackBtn').classList.toggle('on',!!st.black);
+    if(!v.querySelector('.now.live')){
+      v.innerHTML='<div class="now live"></div><div class="cap"><span><b id="cnt"></b></span><span class="steps" id="steps"></span></div><div class="row2"><div class="nextbox"><div class="lbl">Next</div><div class="next" id="nextBox"></div></div><div class="notesbox"><div class="lbl">Notes<span class="nsz"><button id="nsm">A−</button><button id="nbg">A+</button></span></div><div class="notes" id="notes"></div></div></div>';
+      $('#nsm').onclick=function(){ns=Math.max(12,ns-2);localStorage.setItem('oslides-ns',ns);$('#notes').style.setProperty('--ns',ns+'px');};
+      $('#nbg').onclick=function(){ns=Math.min(40,ns+2);localStorage.setItem('oslides-ns',ns);$('#notes').style.setProperty('--ns',ns+'px');};
+    }
+    $('#notes').style.setProperty('--ns',ns+'px');
+    img(v.querySelector('.now.live'),thumb(st.slide));
+    $('#cnt').textContent=st.ended?'End of the show':'Slide '+(st.slide+1)+' of '+st.total;
+    $('#steps').textContent=st.steps?('Animation '+st.step+' of '+st.steps):'';
+    var n=$('#notes');n.textContent=st.notes||'No notes for this slide.';n.classList.toggle('empty',!st.notes);
+    var nb=$('#nextBox');
+    var order=st.order||[];var nx=order[order.indexOf(st.slide)+1];
+    if(st.step<st.steps){nb.innerHTML='<div class="end">Next animation</div>';}
+    else if(nx==null){nb.innerHTML='<div class="end">End of the show</div>';}
+    else img(nb,thumb(nx));
+  }
+  function openSheet(){
+    var g=$('#sheetGrid');g.innerHTML='';
+    var order=(st&&st.order)||[];
+    order.forEach(function(i){
+      var b=document.createElement('button');b.className='sl'+(st.slide===i?' on':'');
+      var im=new Image();im.src=thumb(i);b.appendChild(im);
+      var s=document.createElement('span');s.textContent=i+1;b.appendChild(s);
+      b.onclick=function(){cmd('goto',{i:i});$('#sheet').hidden=true;};
+      g.appendChild(b);
+    });
+    $('#sheet').hidden=false;
+  }
+  function connect(){
+    if(es)es.close();
+    es=new EventSource(q('/events'));
+    es.onmessage=function(e){try{st=JSON.parse(e.data);}catch(x){return;}$('#conn').classList.remove('down');render();};
+    es.onerror=function(){$('#conn').classList.add('down');};
+    clearInterval(tick);
+    tick=setInterval(function(){if(st&&st.presenting&&st.startedAt)$('#timer').textContent=fmt(Date.now()-st.startedAt);},1000);
+  }
+  function tryPin(p){
+    return fetch('/ping',{headers:{'x-oholio-pin':p}}).then(function(r){
+      if(r.status===200){pin=p;localStorage.setItem('oslides-pin',p);show('app');connect();return true;}
+      $('#pinErr').textContent=r.status===429?'Too many tries. Wait a minute.':'That code isn’t right.';show('pin');return false;
+    }).catch(function(){$('#pinErr').textContent='Can’t reach Oholio Slides. Check that your phone is on the same Wi-Fi.';show('pin');});
+  }
+  $('#pinForm').onsubmit=function(e){e.preventDefault();tryPin($('#pinInput').value.replace(/\D/g,''));};
+  $('#prev').onclick=function(){cmd('prev');};
+  $('#next').onclick=function(){cmd('next');};
+  $('#blackBtn').onclick=function(){cmd(st&&st.black?'unblack':'black');};
+  $('#endBtn').onclick=function(){if(confirm('End the slide show?'))cmd('end');};
+  $('#slidesBtn').onclick=openSheet;
+  $('#sheetClose').onclick=function(){$('#sheet').hidden=true;};
+  document.addEventListener('visibilitychange',function(){if(!document.hidden&&pin)connect();});
+  if(pin)tryPin(pin);else show('pin');
+  if(location.hash)history.replaceState(null,'',location.pathname);
+})();
+</script>
+</body>
+</html>

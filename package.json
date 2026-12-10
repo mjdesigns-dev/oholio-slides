@@ -1,0 +1,136 @@
+{
+  "name": "oholio-slides",
+  "productName": "Oholio Slides",
+  "version": "0.1.0",
+  "description": "Oholio Slides: presentations with animations, PowerPoint import and export, and a phone remote.",
+  "main": "main.js",
+  "author": "MJ Designs",
+  "license": "UNLICENSED",
+  "private": true,
+  "homepage": "https://mjdesigns-dev.github.io/oholio-slides/",
+  "scripts": {
+    "start": "electron .",
+    "dist": "electron-builder --mac --publish never",
+    "dist:win": "electron-builder --win --publish never"
+  },
+  "dependencies": {
+    "electron-updater": "6.8.11",
+    "jszip": "3.10.2",
+    "qrcode": "1.5.4"
+  },
+  "devDependencies": {
+    "electron": "45.7.0",
+    "electron-builder": "26.18.0",
+    "pptxgenjs": "4.0.1"
+  },
+  "build": {
+    "appId": "media.mjdesigns.oholioslides",
+    "productName": "Oholio Slides",
+    "copyright": "\u00a9 2026 MJ Designs",
+    "directories": {
+      "output": "dist",
+      "buildResources": "build"
+    },
+    "files": [
+      "main.js",
+      "preload.js",
+      "package.json",
+      "build/icon.png",
+      "build/icon-win.png",
+      "src/**/*",
+      "!**/*.map"
+    ],
+    "fileAssociations": [
+      {
+        "ext": "oslides",
+        "name": "Oholio Slides Presentation",
+        "role": "Editor",
+        "icon": "build/icon.png"
+      }
+    ],
+    "mac": {
+      "category": "public.app-category.productivity",
+      "icon": "build/icon.icon",
+      "target": [
+        {
+          "target": "dmg",
+          "arch": [
+            "arm64"
+          ]
+        },
+        {
+          "target": "zip",
+          "arch": [
+            "arm64"
+          ]
+        }
+      ],
+      "artifactName": "Oholio-Slides-Mac.${ext}",
+      "identity": "-",
+      "hardenedRuntime": false,
+      "darkModeSupport": true,
+      "minimumSystemVersion": "12.0",
+      "fileAssociations": [
+        {
+          "ext": "pptx",
+          "name": "PowerPoint Presentation",
+          "role": "Viewer",
+          "rank": "Alternate"
+        }
+      ],
+      "extendInfo": {
+        "NSLocalNetworkUsageDescription": "Oholio Slides uses your local network so your phone can control the slide show."
+      }
+    },
+    "npmRebuild": false,
+    "publish": [
+      {
+        "provider": "github",
+        "owner": "mjdesigns-dev",
+        "repo": "oholio-slides",
+        "releaseType": "release"
+      }
+    ],
+    "dmg": {
+      "title": "Oholio Slides",
+      "contents": [
+        {
+          "x": 150,
+          "y": 190,
+          "type": "file"
+        },
+        {
+          "x": 390,
+          "y": 190,
+          "type": "link",
+          "path": "/Applications"
+        }
+      ],
+      "window": {
+        "width": 540,
+        "height": 380
+      }
+    },
+    "win": {
+      "target": [
+        {
+          "target": "nsis",
+          "arch": [
+            "x64"
+          ]
+        }
+      ],
+      "icon": "build/icon-win.png",
+      "artifactName": "Oholio-Slides-Setup.${ext}"
+    },
+    "nsis": {
+      "oneClick": true,
+      "perMachine": false,
+      "runAfterFinish": true,
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true,
+      "shortcutName": "Oholio Slides",
+      "deleteAppDataOnUninstall": false
+    }
+  }
+}

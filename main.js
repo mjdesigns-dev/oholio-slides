@@ -1,0 +1,1214 @@
+// Oholio Slides — Electron main process
+'use strict';
+
+const { app, BrowserWindow, Menu, dialog, ipcMain, shell, session, net, screen } = require('electron');
+const path = require('path');
+const fs = require('fs/promises');
+const fsSync = require('fs');
+const os = require('os');
+const { pathToFileURL } = require('url');
+const crypto = require('crypto');
+const { execFile, spawn } = require('child_process');
+const JSZip = require('jszip');
+
+const APP_NAME = 'Oholio Slides';
+app.setName(APP_NAME);
+if (process.env.OHOLIO_SLIDES_USER_DATA) app.setPath('userData', process.env.OHOLIO_SLIDES_USER_DATA);
+const isMac = process.platform === 'darwin';
+const SRC = path.join(__dirname, 'src');
+const DECK_EXT = '.oslides';
+const AI_CONN_ERR = /ENOTFOUND|ECONNREFUSED|ECONNRESET|ETIMEDOUT|EAI_AGAIN|net::ERR_|fetch failed|getaddrinfo|socket hang up|network/i;
+
+let win = null;
+let rendererReady = false;
+let allowClose = false;
+let quitting = false;
+let closeTimer = 0;
+const pendingOpen = [];
+
+/* ---------- settings kept by the app itself (storage folder, phone remote, screens) ---------- */
+const CONFIG_FILE = () => path.join(app.getPath('userData'), 'config.json');
+let config = null;
+function loadConfig() {
+  if (config) return config;
+  try { config = JSON.parse(fsSync.readFileSync(CONFIG_FILE(), 'utf8')) || {}; } catch (_) { config = {}; }
+  return config;
+}
+async function saveConfig() { await writeAtomic(CONFIG_FILE(), JSON.stringify(loadConfig(), null, 1)); }
+
+function createWindow() {
+  win = new BrowserWindow({
+    width: 1480,
+    height: 920,
+    minWidth: 1060,
+    minHeight: 680,
+    title: APP_NAME,
+    backgroundColor: '#0e0d12',
+    titleBarStyle: isMac ? 'hiddenInset' : 'default',
+    autoHideMenuBar: !isMac,
+    trafficLightPosition: { x: 18, y: 20 },
+    icon: path.join(__dirname, 'build', isMac ? 'icon.png' : 'icon-win.png'),
+    show: false,
+    webPreferences: { preload: path.join(__dirname, 'preload.js'), contextIsolation: true, nodeIntegration: false, sandbox: true, spellcheck: true },
+  });
+  win.loadFile(path.join(SRC, 'index.html'));
+  win.once('ready-to-show', () => win.show());
+  allowClose = false;
+  // Presentations save themselves. Before the window closes, let the page write the last changes.
+  win.on('close', (e) => {
+    if (allowClose || !rendererReady) return;
+    e.preventDefault();
+    win.webContents.send('menu', 'flushAndClose');
+    clearTimeout(closeTimer);
+    closeTimer = setTimeout(() => { if (win && !allowClose) { allowClose = true; win.close(); } }, 6000);
+  });
+  win.on('closed', () => { win = null; rendererReady = false; endPresentation(); if (quitting) app.quit(); });
+  win.webContents.setWindowOpenHandler(({ url }) => { if (/^https?:/i.test(url)) shell.openExternal(url); return { action: 'deny' }; });
+  win.webContents.on('will-navigate', (e, url) => { if (!url.startsWith('file://')) { e.preventDefault(); if (/^https?:/i.test(url)) shell.openExternal(url); } });
+}
+
+/* ---------- menu ---------- */
+function buildMenu() {
+  const send = (cmd) => () => win?.webContents.send('menu', cmd);
+  const template = [
+    ...(isMac ? [{ label: APP_NAME, submenu: [{ role: 'about' }, { label: 'Check for Updates…', click: send('checkUpdates') }, { type: 'separator' }, { label: 'Settings…', accelerator: 'Cmd+,', click: send('settings') }, { type: 'separator' }, { role: 'services' }, { type: 'separator' }, { role: 'hide' }, { role: 'hideOthers' }, { role: 'unhide' }, { type: 'separator' }, { role: 'quit' }] }] : []),
+    {
+      label: 'File',
+      submenu: [
+        { label: 'New Presentation', accelerator: 'CmdOrCtrl+N', click: send('new') },
+        { label: 'Open…', accelerator: 'CmdOrCtrl+O', click: send('open') },
+        { label: 'Your Presentations', accelerator: 'Shift+CmdOrCtrl+H', click: send('home') },
+        { type: 'separator' },
+        { label: 'Save', accelerator: 'CmdOrCtrl+S', click: send('save') },
+        { label: 'Duplicate Presentation', click: send('duplicateDeck') },
+        { label: 'Export…', accelerator: 'CmdOrCtrl+E', click: send('export') },
+        { label: 'Export as PowerPoint…', click: send('exportPptx') },
+        { label: 'Export as PDF…', accelerator: 'Alt+CmdOrCtrl+P', click: send('exportPdf') },
+        { type: 'separator' },
+        { label: 'Slide Size…', click: send('slideSize') },
+        { label: 'Show in Folder', click: send('reveal') },
+        ...(isMac ? [] : [{ type: 'separator' }, { label: 'Settings…', accelerator: 'Ctrl+,', click: send('settings') }, { type: 'separator' }, { role: 'quit' }]),
+      ],
+    },
+    {
+      label: 'Edit',
+      submenu: [
+        { label: 'Undo', accelerator: 'CmdOrCtrl+Z', click: send('undo') },
+        { label: 'Redo', accelerator: 'Shift+CmdOrCtrl+Z', click: send('redo') },
+        { type: 'separator' },
+        { role: 'cut' }, { role: 'copy' }, { role: 'paste' },
+        { label: 'Select All', accelerator: 'CmdOrCtrl+A', click: send('selectAll') },
+        { type: 'separator' },
+        { label: 'Duplicate', accelerator: 'CmdOrCtrl+D', click: send('duplicate') },
+        { label: 'Delete', click: send('delete') },
+      ],
+    },
+    {
+      label: 'Slide',
+      submenu: [
+        { label: 'New Slide', accelerator: 'Shift+CmdOrCtrl+N', click: send('newSlide') },
+        { label: 'Duplicate Slide', click: send('duplicateSlide') },
+        { label: 'Delete Slide', click: send('deleteSlide') },
+        { label: 'Hide Slide', click: send('hideSlide') },
+        { type: 'separator' },
+        { label: 'Present from Beginning', accelerator: 'Shift+CmdOrCtrl+Return', click: send('presentStart') },
+        { label: 'Present from This Slide', accelerator: 'CmdOrCtrl+Return', click: send('presentHere') },
+        { label: 'Phone Remote…', click: send('remote') },
+      ],
+    },
+    {
+      label: 'Arrange',
+      submenu: [
+        { label: 'Bring to Front', accelerator: 'Shift+CmdOrCtrl+]', click: send('front') },
+        { label: 'Bring Forward', accelerator: 'CmdOrCtrl+]', click: send('forward') },
+        { label: 'Send Backward', accelerator: 'CmdOrCtrl+[', click: send('backward') },
+        { label: 'Send to Back', accelerator: 'Shift+CmdOrCtrl+[', click: send('back') },
+      ],
+    },
+    {
+      label: 'View',
+      submenu: [
+        { label: 'Zoom In', accelerator: 'CmdOrCtrl+=', click: send('zoomIn') },
+        { label: 'Zoom Out', accelerator: 'CmdOrCtrl+-', click: send('zoomOut') },
+        { label: 'Fit Slide', accelerator: 'CmdOrCtrl+0', click: send('fit') },
+        { type: 'separator' },
+        { label: 'Light and Dark', click: send('theme') },
+        { type: 'separator' },
+        { role: 'togglefullscreen' }, { role: 'reload' }, { role: 'toggleDevTools' },
+      ],
+    },
+    { role: 'windowMenu' },
+    { role: 'help', submenu: [{ label: 'Oholio Slides Download Page', click: () => shell.openExternal(DOWNLOAD_PAGE) }] },
+  ];
+  Menu.setApplicationMenu(Menu.buildFromTemplate(template));
+}
+
+/* ---------- small file helpers ---------- */
+const toBuffer = (data) => {
+  if (Buffer.isBuffer(data)) return data;
+  if (typeof data === 'string') return Buffer.from(data, 'utf8');
+  if (data instanceof ArrayBuffer) return Buffer.from(new Uint8Array(data));
+  if (ArrayBuffer.isView(data)) return Buffer.from(data.buffer, data.byteOffset, data.byteLength);
+  return Buffer.from(data);
+};
+async function writeAtomic(target, buf) {
+  await fs.mkdir(path.dirname(target), { recursive: true });
+  const tmp = target + '.saving';
+  await fs.writeFile(tmp, buf);
+  await fs.rename(tmp, target);
+}
+const safeFile = (s) => String(s || 'Untitled presentation').replace(/[\\/:*?"<>|\u0000-\u001f]+/g, '-').replace(/^\.+/, '').trim().slice(0, 120) || 'Untitled presentation';
+async function uniquePath(dir, base, ext = DECK_EXT, except = null) {
+  for (let i = 1; i < 10000; i++) {
+    const p = path.join(dir, (i === 1 ? base : `${base} ${i}`) + ext);
+    if (p === except) return p;
+    try { await fs.access(p); } catch (_) { return p; }
+  }
+  return path.join(dir, `${base} ${Date.now()}${ext}`);
+}
+const inside = (dir, p) => { const rel = path.relative(dir, p); return !!rel && !rel.startsWith('..') && !path.isAbsolute(rel); };
+
+ipcMain.handle('save-file', async (_e, { defaultName, filters, data }) => {
+  const res = await dialog.showSaveDialog(win, { defaultPath: path.join(app.getPath('documents'), defaultName || 'Untitled'), filters });
+  if (res.canceled || !res.filePath) return null;
+  await fs.writeFile(res.filePath, toBuffer(data));
+  return { path: res.filePath };
+});
+ipcMain.handle('open-file', async (_e, { filters } = {}) => {
+  const res = await dialog.showOpenDialog(win, { properties: ['openFile'], ...(Array.isArray(filters) && filters.length ? { filters } : {}) });
+  if (res.canceled || !res.filePaths.length) return null;
+  const p = res.filePaths[0];
+  const data = await fs.readFile(p);
+  return { name: path.basename(p), path: p, data: new Uint8Array(data) };
+});
+ipcMain.handle('choose-folder', async (_e, { title, button } = {}) => {
+  const res = await dialog.showOpenDialog(win, { title, properties: ['openDirectory', 'createDirectory'], buttonLabel: button || 'Choose' });
+  return res.canceled || !res.filePaths.length ? null : res.filePaths[0];
+});
+ipcMain.handle('write-file', async (_e, { dir, name, data }) => {
+  const target = path.join(dir, path.basename(String(name)));
+  await fs.writeFile(target, toBuffer(data));
+  return { path: target };
+});
+ipcMain.handle('reveal-path', (_e, p) => { if (p) shell.showItemInFolder(String(p)); return true; });
+ipcMain.handle('open-external', (_e, url) => { if (/^https?:\/\//i.test(String(url))) shell.openExternal(String(url)); return true; });
+ipcMain.on('renderer-ready', async () => {
+  rendererReady = true;
+  while (pendingOpen.length) openPathInWindow(pendingOpen.shift());
+});
+async function openPathInWindow(p) {
+  try {
+    const data = await fs.readFile(p);
+    win?.webContents.send('open-path', { name: path.basename(p), path: p, data: new Uint8Array(data) });
+  } catch (err) { console.error(err); }
+}
+ipcMain.on('close-ok', () => { allowClose = true; win?.close(); });
+app.on('before-quit', () => { quitting = true; });
+
+/* ---------- where presentations are kept: iCloud Drive › Oholio Slides ----------
+   The folder holds one .oslides file per presentation. Its "App Data" folder holds the library list
+   (names and dates) and the thumbnails. Moving the folder moves all of it; on the same disk a move is
+   a rename, so it's instant and never makes a second copy. */
+const ICLOUD_DRIVE = process.env.OHOLIO_SLIDES_ICLOUD_DIR || (process.platform === 'win32' ? path.join(os.homedir(), 'iCloudDrive') : path.join(os.homedir(), 'Library', 'Mobile Documents', 'com~apple~CloudDocs'));
+const STORE_NAME = 'Oholio Slides';
+function icloudAvailableSync() {
+  if (!isMac && process.platform !== 'win32' && !process.env.OHOLIO_SLIDES_ICLOUD_DIR) return false;
+  try { return fsSync.statSync(ICLOUD_DRIVE).isDirectory(); } catch (_) { return false; }
+}
+function storeRoot() {
+  const c = loadConfig();
+  if (!c.root) {
+    c.root = icloudAvailableSync() ? path.join(ICLOUD_DRIVE, STORE_NAME) : path.join(app.getPath('documents'), STORE_NAME);
+    saveConfig().catch(() => {});
+  }
+  return c.root;
+}
+const LIB = {
+  dir: () => storeRoot(),
+  data: () => path.join(storeRoot(), 'App Data'),
+  index: () => path.join(LIB.data(), 'index.json'),
+  thumb: (id) => path.join(LIB.data(), 'thumbs', String(id).replace(/[^a-z0-9-]/gi, '') + '.jpg'),
+};
+const cloudStandIn = (p) => path.join(path.dirname(p), '.' + path.basename(p) + '.icloud');
+async function fileState(p) {
+  try { await fs.access(p); return 'here'; } catch (_) { /* not on this computer */ }
+  try { await fs.access(cloudStandIn(p)); return 'cloud'; } catch (_) { return 'missing'; }
+}
+async function ensureLocal(p) {
+  const st = await fileState(p);
+  if (st !== 'cloud') return st === 'here';
+  if (isMac) execFile('/usr/bin/brctl', ['download', p], () => {});
+  for (let i = 0; i < 120; i++) {
+    await new Promise((r) => setTimeout(r, 500));
+    try { await fs.access(p); return true; } catch (_) { /* still downloading */ }
+  }
+  return false;
+}
+function placeLabel(dir) {
+  if (inside(ICLOUD_DRIVE, dir) || dir === ICLOUD_DRIVE) return 'iCloud Drive › ' + path.relative(ICLOUD_DRIVE, dir).split(path.sep).join(' › ');
+  const home = os.homedir();
+  if (inside(home, dir)) return path.relative(home, dir).split(path.sep).join(' › ');
+  return dir;
+}
+
+let libIndex = null;
+let libChain = Promise.resolve();
+const libQueue = (fn) => { const p = libChain.then(fn); libChain = p.catch(() => {}); return p; };
+async function libLoad() {
+  if (libIndex) return libIndex;
+  try { libIndex = JSON.parse(await fs.readFile(LIB.index(), 'utf8')); } catch (_) { libIndex = null; }
+  if (!libIndex || !Array.isArray(libIndex.decks)) libIndex = { version: 1, decks: [] };
+  return libIndex;
+}
+async function libWrite() { await writeAtomic(LIB.index(), JSON.stringify(libIndex)); }
+const findEntry = (id) => libIndex.decks.find((d) => d.id === id);
+async function entryOut(e) {
+  const where = await fileState(e.path);
+  let thumbUrl = null;
+  try { await fs.access(LIB.thumb(e.id)); thumbUrl = pathToFileURL(LIB.thumb(e.id)).href + '?v=' + (e.thumbAt || e.updated || 0); } catch (_) { /* no thumbnail yet */ }
+  return { ...e, missing: where === 'missing', cloud: where === 'cloud', thumbUrl };
+}
+
+/* ---------- presentations in memory: the JSON and its pictures and videos ----------
+   A .oslides file is a zip: presentation.json plus media/<id>.<ext>. The window sends only what changed
+   (the JSON every save, new media once), and the zip is written from here. */
+const decks = new Map(); // id → { json, media: Map(mid → { mime, data }), ver, size }
+const MIME_EXT = { 'image/png': 'png', 'image/jpeg': 'jpg', 'image/gif': 'gif', 'image/webp': 'webp', 'image/svg+xml': 'svg', 'video/mp4': 'mp4', 'video/quicktime': 'mov', 'video/webm': 'webm', 'audio/mpeg': 'mp3', 'image/bmp': 'bmp', 'image/x-emf': 'emf', 'image/x-wmf': 'wmf', 'image/tiff': 'tif' };
+const EXT_MIME = Object.fromEntries(Object.entries(MIME_EXT).map(([m, e]) => [e, m]));
+function deckRefs(json) { return new Set(String(json).match(/m_[a-z0-9]{6,64}/g) || []); }
+async function readDeckFile(p) {
+  const buf = await fs.readFile(p);
+  const zip = await JSZip.loadAsync(buf);
+  const jf = zip.file('presentation.json');
+  if (!jf) throw new Error('This file isn’t an Oholio Slides presentation.');
+  const json = await jf.async('string');
+  const media = new Map();
+  await Promise.all(Object.keys(zip.files).filter((n) => n.startsWith('media/') && !zip.files[n].dir).map(async (n) => {
+    const base = path.basename(n);
+    const id = base.replace(/\.[^.]+$/, '');
+    const ext = (base.split('.').pop() || '').toLowerCase();
+    media.set(id, { mime: EXT_MIME[ext] || 'application/octet-stream', data: await zip.file(n).async('nodebuffer') });
+  }));
+  return { json, media };
+}
+async function writeDeckFile(p, deck) {
+  const zip = new JSZip();
+  zip.file('presentation.json', deck.json);
+  const refs = deckRefs(deck.json);
+  for (const [id, m] of deck.media) {
+    if (!refs.has(id)) continue;
+    zip.file(`media/${id}.${MIME_EXT[m.mime] || 'bin'}`, m.data, { compression: 'STORE' });
+  }
+  const out = await zip.generateAsync({ type: 'nodebuffer', compression: 'DEFLATE', compressionOptions: { level: 6 } });
+  await writeAtomic(p, out);
+}
+function deckOut(id) {
+  const d = decks.get(id);
+  if (!d) return null;
+  return { json: d.json, ver: d.ver, media: [...d.media].map(([mid, m]) => ({ id: mid, mime: m.mime, data: new Uint8Array(m.data.buffer, m.data.byteOffset, m.data.byteLength) })) };
+}
+function deckMeta(json) {
+  try {
+    const d = JSON.parse(json);
+    return { w: d.size?.w || 1920, h: d.size?.h || 1080, count: (d.slides || []).length };
+  } catch (_) { return { w: 1920, h: 1080, count: 0 }; }
+}
+function putDeck(id, json, mediaList, replace = false) {
+  let d = decks.get(id);
+  if (!d || replace) { d = { json: '{}', media: replace && d ? d.media : new Map(), ver: d ? d.ver : 0 }; decks.set(id, d); }
+  if (json != null) d.json = String(json);
+  for (const m of mediaList || []) if (m && m.id && m.data) d.media.set(String(m.id), { mime: String(m.mime || 'application/octet-stream'), data: toBuffer(m.data) });
+  d.ver++;
+  d.size = deckMeta(d.json);
+  return d;
+}
+// keep memory in check: only the open presentation (and the one being shown) stay loaded
+function trimDecks(keep) {
+  for (const id of [...decks.keys()]) if (!keep.includes(id)) decks.delete(id);
+}
+ipcMain.handle('deck-get', (_e, id) => deckOut(String(id)));
+ipcMain.handle('deck-push', (_e, { id, json, media }) => { const d = putDeck(String(id), json, media); return { ver: d.ver }; });
+ipcMain.handle('deck-has', (_e, id) => { const d = decks.get(String(id)); return d ? [...d.media.keys()] : []; });
+
+const thumbTimers = new Map();
+function scheduleThumb(id, delay = 1200) {
+  clearTimeout(thumbTimers.get(id));
+  thumbTimers.set(id, setTimeout(async () => {
+    thumbTimers.delete(id);
+    try {
+      const buf = await renderImage({ deckId: id, slide: 0, width: 640, format: 'jpeg', quality: 82 });
+      if (!buf) return;
+      await fs.mkdir(path.dirname(LIB.thumb(id)), { recursive: true });
+      await fs.writeFile(LIB.thumb(id), buf);
+      await libQueue(async () => { await libLoad(); const e = findEntry(id); if (e) { e.thumbAt = Date.now(); await libWrite(); } });
+      win?.webContents.send('thumb-updated', { id, url: pathToFileURL(LIB.thumb(id)).href + '?v=' + Date.now() });
+    } catch (err) { console.warn('Thumbnail:', err.message || err); }
+  }, delay));
+}
+
+ipcMain.handle('lib', (_e, req = {}) => libQueue(async () => {
+  await libLoad();
+  const now = Date.now();
+  switch (req.op) {
+    case 'list': {
+      // drop entries whose files were deleted outside the app (but keep ones still downloading from iCloud)
+      const out = await Promise.all(libIndex.decks.map(entryOut));
+      return { decks: out, dir: LIB.dir(), label: placeLabel(LIB.dir()) };
+    }
+    case 'create': {
+      await fs.mkdir(LIB.dir(), { recursive: true });
+      const id = crypto.randomUUID();
+      const p = await uniquePath(LIB.dir(), safeFile(req.name));
+      const d = putDeck(id, req.json, req.media, true);
+      await writeDeckFile(p, d);
+      const e = { id, name: String(req.name || 'Untitled presentation').slice(0, 200), path: p, created: now, updated: now, opened: now, owned: true, ...d.size };
+      libIndex.decks.push(e);
+      await libWrite();
+      scheduleThumb(id, 300);
+      return entryOut(e);
+    }
+    case 'save': {
+      const e = findEntry(req.id);
+      if (!e) throw new Error('That presentation is no longer in your library.');
+      const d = putDeck(e.id, req.json, req.media);
+      await writeDeckFile(e.path, d);
+      if (req.name && req.name !== e.name) {
+        e.name = String(req.name).slice(0, 200);
+        if (e.owned && inside(LIB.dir(), e.path)) {
+          const target = await uniquePath(path.dirname(e.path), safeFile(e.name), DECK_EXT, e.path);
+          if (target !== e.path) { try { await fs.rename(e.path, target); e.path = target; } catch (_) { /* keep the old file name */ } }
+        }
+      }
+      Object.assign(e, { updated: now, ...d.size });
+      await libWrite();
+      scheduleThumb(e.id);
+      return entryOut(e);
+    }
+    case 'open': {
+      const e = findEntry(req.id);
+      if (!e) throw new Error('That presentation is no longer in your library.');
+      if (!(await ensureLocal(e.path))) throw new Error('This presentation is still in iCloud and hasn’t downloaded yet. Check that your computer is online, then try again.');
+      const { json, media } = await readDeckFile(e.path);
+      decks.set(e.id, { json, media, ver: 1, size: deckMeta(json) });
+      trimDecks([e.id, presenting?.deckId].filter(Boolean));
+      e.opened = now;
+      await libWrite();
+      if (!e.thumbAt) scheduleThumb(e.id, 2000);
+      return { entry: await entryOut(e), deck: deckOut(e.id) };
+    }
+    case 'register': {
+      // a .oslides file opened from Finder or Explorer: it joins the library where it is
+      const p = String(req.path || '');
+      if (path.extname(p).toLowerCase() !== DECK_EXT) throw new Error('Not an Oholio Slides presentation');
+      let e = libIndex.decks.find((d) => d.path === p);
+      if (!e) {
+        e = { id: crypto.randomUUID(), name: path.basename(p, DECK_EXT), path: p, created: now, updated: now, owned: inside(LIB.dir(), p) };
+        libIndex.decks.push(e);
+      }
+      e.opened = now;
+      await libWrite();
+      return entryOut(e);
+    }
+    case 'rename': {
+      const e = findEntry(req.id); if (!e) return null;
+      e.name = String(req.name || e.name).slice(0, 200);
+      if (e.owned && inside(LIB.dir(), e.path)) {
+        const target = await uniquePath(path.dirname(e.path), safeFile(e.name), DECK_EXT, e.path);
+        if (target !== e.path) { try { await fs.rename(e.path, target); e.path = target; } catch (_) { /* keep the old file name */ } }
+      }
+      await libWrite();
+      return entryOut(e);
+    }
+    case 'duplicate': {
+      const e = findEntry(req.id); if (!e) return null;
+      await fs.mkdir(LIB.dir(), { recursive: true });
+      const name = req.name || e.name + ' copy';
+      const p = await uniquePath(LIB.dir(), safeFile(name));
+      await ensureLocal(e.path);
+      await fs.copyFile(e.path, p);
+      const d = { ...e, id: crypto.randomUUID(), name, path: p, created: now, updated: now, opened: 0, owned: true };
+      libIndex.decks.push(d);
+      try { await fs.copyFile(LIB.thumb(e.id), LIB.thumb(d.id)); } catch (_) { /* no thumbnail */ }
+      await libWrite();
+      return entryOut(d);
+    }
+    case 'delete': {
+      const e = findEntry(req.id); if (!e) return true;
+      if (e.owned) { try { await shell.trashItem(e.path); } catch (_) { /* already gone */ } }
+      libIndex.decks = libIndex.decks.filter((d) => d.id !== e.id);
+      try { await fs.unlink(LIB.thumb(e.id)); } catch (_) { /* none */ }
+      decks.delete(e.id);
+      await libWrite();
+      return true;
+    }
+    case 'forget': {
+      libIndex.decks = libIndex.decks.filter((d) => d.id !== req.id);
+      await libWrite();
+      return true;
+    }
+    case 'reveal': {
+      const e = req.id ? findEntry(req.id) : null;
+      if (e) shell.showItemInFolder(e.path);
+      else { await fs.mkdir(LIB.dir(), { recursive: true }); shell.openPath(LIB.dir()); }
+      return true;
+    }
+    case 'path': { const e = findEntry(req.id); return e ? e.path : null; }
+    default: throw new Error('Unknown library request');
+  }
+}));
+
+/* moving the whole folder somewhere else */
+async function moveAny(from, to) {
+  await fs.mkdir(path.dirname(to), { recursive: true });
+  try { await fs.rename(from, to); return; } catch (err) { if (err.code !== 'EXDEV') throw err; }
+  await fs.cp(from, to, { recursive: true, errorOnExist: false, force: true });
+  await fs.rm(from, { recursive: true, force: true });
+}
+async function mergeInto(from, to) {
+  let names = [];
+  try { names = await fs.readdir(from); } catch (_) { return; }
+  await fs.mkdir(to, { recursive: true });
+  for (const n of names) {
+    if (n === '.DS_Store') continue;
+    const a = path.join(from, n), b = path.join(to, n);
+    const st = await fs.stat(a).catch(() => null);
+    if (!st) continue;
+    const there = await fs.stat(b).catch(() => null);
+    if (!there) await moveAny(a, b);
+    else if (st.isDirectory() && there.isDirectory()) await mergeInto(a, b);
+    else if (n !== 'index.json') await moveAny(a, await uniquePath(to, path.basename(n, path.extname(n)), path.extname(n)));
+  }
+  try { await fs.rmdir(from); } catch (_) { /* something stayed behind */ }
+}
+async function folderSize(dir, depth = 0) {
+  let total = 0, list = [];
+  try { list = await fs.readdir(dir, { withFileTypes: true }); } catch (_) { return 0; }
+  for (const d of list) {
+    const p = path.join(dir, d.name);
+    if (d.isDirectory()) { if (depth < 5) total += await folderSize(p, depth + 1); }
+    else { try { total += (await fs.stat(p)).size; } catch (_) { /* gone */ } }
+  }
+  return total;
+}
+async function storageInfo(withSize) {
+  const dir = LIB.dir();
+  const info = { dir, label: placeLabel(dir), inCloud: inside(ICLOUD_DRIVE, dir), icloud: icloudAvailableSync(), icloudTarget: placeLabel(path.join(ICLOUD_DRIVE, STORE_NAME)) };
+  if (withSize) { await libLoad(); info.bytes = await folderSize(dir); info.count = libIndex.decks.length; }
+  return info;
+}
+async function moveLibrary(newRoot) {
+  newRoot = path.resolve(newRoot);
+  const oldRoot = path.resolve(LIB.dir());
+  if (newRoot === oldRoot) return { ok: true, same: true };
+  if (inside(oldRoot, newRoot)) return { ok: false, error: 'Pick a folder that isn’t inside your current presentations folder.' };
+  return libQueue(async () => {
+    await libLoad();
+    let theirs = null;
+    try { theirs = JSON.parse(await fs.readFile(path.join(newRoot, 'App Data', 'index.json'), 'utf8')); } catch (_) { theirs = null; }
+    let moved = 0;
+    for (const e of libIndex.decks) {
+      if (!e.owned || !inside(oldRoot, e.path)) continue;
+      const st = await fileState(e.path);
+      if (st === 'missing') continue;
+      if (st === 'cloud') await ensureLocal(e.path);
+      const target = await uniquePath(newRoot, path.basename(e.path, DECK_EXT));
+      await moveAny(e.path, target);
+      e.path = target; moved++;
+    }
+    await mergeInto(path.join(oldRoot, 'App Data'), path.join(newRoot, 'App Data'));
+    if (theirs && Array.isArray(theirs.decks)) {
+      const have = new Set(libIndex.decks.map((d) => d.id));
+      libIndex.decks.push(...theirs.decks.filter((d) => !have.has(d.id)));
+    }
+    loadConfig().root = newRoot;
+    await saveConfig();
+    await libWrite();
+    try { await fs.rmdir(oldRoot); } catch (_) { /* other files are still there; they stay */ }
+    return { ok: true, moved };
+  });
+}
+ipcMain.handle('storage', async (_e, req = {}) => {
+  switch (req.op) {
+    case 'info': return storageInfo(!!req.size);
+    case 'move': {
+      let root;
+      if (req.to === 'icloud') {
+        if (!icloudAvailableSync()) return { ok: false, error: 'iCloud Drive isn’t turned on for this computer.' };
+        root = path.join(ICLOUD_DRIVE, STORE_NAME);
+      } else if (req.to === 'documents') root = path.join(app.getPath('documents'), STORE_NAME);
+      else if (req.to === 'choose') {
+        const res = await dialog.showOpenDialog(win, { title: 'Choose where to keep your presentations', properties: ['openDirectory', 'createDirectory'], buttonLabel: 'Keep Presentations Here', defaultPath: icloudAvailableSync() ? ICLOUD_DRIVE : app.getPath('documents') });
+        if (res.canceled || !res.filePaths.length) return { ok: false, canceled: true };
+        const pick = res.filePaths[0];
+        root = path.basename(pick).startsWith(STORE_NAME) ? pick : path.join(pick, STORE_NAME);
+      } else throw new Error('Unknown storage place');
+      try { const r = await moveLibrary(root); return { ...r, info: await storageInfo(true) }; }
+      catch (err) { return { ok: false, error: 'Some files couldn’t be moved: ' + (err.message || err) + '. Nothing was deleted.' }; }
+    }
+    case 'reveal': { await fs.mkdir(LIB.dir(), { recursive: true }); shell.openPath(LIB.dir()); return true; }
+    default: throw new Error('Unknown storage request');
+  }
+});
+
+/* ---------- drawing slides into pictures and PDFs ----------
+   A hidden window draws a slide with the same code and fonts as the editor and takes a picture of it.
+   Used for thumbnails, the phone remote, PNG/JPG export and the parts of a PowerPoint export that
+   PowerPoint can't draw itself. PDF export uses a second hidden window and Chromium's PDF printer, so
+   text stays real text. */
+let renderWin = null, renderReady = null, renderChain = Promise.resolve();
+function ensureRenderWin() {
+  if (renderWin && !renderWin.isDestroyed()) return renderReady;
+  renderWin = new BrowserWindow({
+    show: false, width: 1920, height: 1080, useContentSize: true, frame: false, skipTaskbar: true, transparent: true, backgroundColor: '#00000000', paintWhenInitiallyHidden: true,
+    webPreferences: { offscreen: true, preload: path.join(__dirname, 'preload.js'), contextIsolation: true, sandbox: true, backgroundThrottling: false },
+  });
+  renderWin.webContents.setFrameRate(60);
+  renderWin.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
+  renderWin.on('closed', () => { renderWin = null; renderReady = null; });
+  renderReady = renderWin.loadFile(path.join(SRC, 'index.html'), { query: { mode: 'render' } }).then(() => renderWin.webContents.executeJavaScript('window.__renderReady'));
+  return renderReady;
+}
+const delay = (ms) => new Promise((r) => setTimeout(r, ms));
+function renderImage(job) {
+  const run = renderChain.then(async () => {
+    const d = decks.get(job.deckId);
+    if (!d) return null;
+    await ensureRenderWin();
+    const info = await renderWin.webContents.executeJavaScript(`window.renderJob(${JSON.stringify({ ...job, ver: d.ver })})`);
+    if (!info || info.error) throw new Error(info?.error || 'Nothing to draw');
+    const W = Math.max(1, Math.round(info.w)), H = Math.max(1, Math.round(info.h));
+    const [cw, ch] = renderWin.getContentSize();
+    if (cw !== W || ch !== H) { renderWin.setContentSize(W, H); await delay(60); }
+    await renderWin.webContents.executeJavaScript('window.renderSettle()');
+    let img = await renderWin.webContents.capturePage();
+    if (img.isEmpty() || img.getSize().width !== W) { await delay(120); img = await renderWin.webContents.capturePage(); }
+    if (img.getSize().width !== W) img = img.resize({ width: W, height: H, quality: 'best' });
+    return job.format === 'png' ? img.toPNG() : img.toJPEG(job.quality || 90);
+  });
+  renderChain = run.catch(() => null);
+  return run;
+}
+ipcMain.handle('render-image', async (_e, job) => {
+  const buf = await renderImage(job);
+  return buf ? new Uint8Array(buf) : null;
+});
+async function renderPdf(job) {
+  const d = decks.get(job.deckId);
+  if (!d) throw new Error('Open the presentation first.');
+  const pdfWin = new BrowserWindow({ show: false, width: 1280, height: 800, webPreferences: { preload: path.join(__dirname, 'preload.js'), contextIsolation: true, sandbox: true, backgroundThrottling: false } });
+  try {
+    await pdfWin.loadFile(path.join(SRC, 'index.html'), { query: { mode: 'pdf' } });
+    await pdfWin.webContents.executeJavaScript('window.__renderReady');
+    const info = await pdfWin.webContents.executeJavaScript(`window.pdfJob(${JSON.stringify(job)})`);
+    if (!info || info.error) throw new Error(info?.error || 'Nothing to print');
+    return await pdfWin.webContents.printToPDF({ printBackground: true, preferCSSPageSize: true, margins: { top: 0, bottom: 0, left: 0, right: 0 } });
+  } finally { if (!pdfWin.isDestroyed()) pdfWin.destroy(); }
+}
+ipcMain.handle('render-pdf', async (_e, job) => new Uint8Array(await renderPdf(job)));
+
+/* ---------- presenting ----------
+   The slides are shown in their own full-screen window on the chosen screen. That window owns where the
+   show is (slide and animation step). The presenter view, the keyboard and the phone remote send it
+   commands; it sends back its state, which goes to the presenter view and to phones. */
+let audienceWin = null;
+let presenting = null; // { deckId, state }
+function displaysOut() {
+  const prim = screen.getPrimaryDisplay();
+  return screen.getAllDisplays().map((d, i) => ({ id: d.id, label: d.label || `Screen ${i + 1}`, w: d.size.width, h: d.size.height, primary: d.id === prim.id, internal: !!d.internal }));
+}
+function pickDisplay() {
+  const all = screen.getAllDisplays();
+  const want = loadConfig().presentDisplay;
+  if (want && want !== 'auto') { const d = all.find((x) => String(x.id) === String(want)); if (d) return d; }
+  if (all.length < 2) return all[0];
+  const here = win && !win.isDestroyed() ? screen.getDisplayMatching(win.getBounds()) : screen.getPrimaryDisplay();
+  return all.find((d) => d.id !== here.id) || all[0];
+}
+async function startPresentation({ deckId, start = 0, presenter = 'auto', rehearse = false }) {
+  if (!decks.get(deckId)) throw new Error('Open the presentation first.');
+  endPresentation(true);
+  const all = screen.getAllDisplays();
+  const many = all.length > 1;
+  const wantPresenter = presenter === true || (presenter === 'auto' && many && loadConfig().presenterView !== false);
+  presenting = { deckId, state: null, presenterView: wantPresenter, rehearse: !!rehearse };
+  if (rehearse && !many) {
+    // one screen and rehearse: the presenter view alone, with the slide shown large
+    win?.webContents.send('present-event', { type: 'started', presenterView: true, rehearse: true, deckId, start });
+    return { ok: true, presenterView: true };
+  }
+  const disp = pickDisplay();
+  const b = disp.bounds;
+  audienceWin = new BrowserWindow({
+    x: b.x, y: b.y, width: b.width, height: b.height, frame: false, backgroundColor: '#000000', show: false, fullscreenable: true, autoHideMenuBar: true, title: 'Oholio Slides – Presenting',
+    webPreferences: { preload: path.join(__dirname, 'preload.js'), contextIsolation: true, sandbox: true, backgroundThrottling: false },
+  });
+  audienceWin.setMenuBarVisibility(false);
+  audienceWin.loadFile(path.join(SRC, 'index.html'), { query: { mode: 'present', deck: deckId, start: String(start) } });
+  audienceWin.once('ready-to-show', () => {
+    if (!audienceWin) return;
+    audienceWin.setBounds(b);
+    audienceWin.show();
+    if (isMac) audienceWin.setSimpleFullScreen(true); else audienceWin.setFullScreen(true);
+    audienceWin.focus();
+  });
+  audienceWin.on('closed', () => { audienceWin = null; if (presenting) endPresentation(); });
+  if (wantPresenter && win && !win.isDestroyed()) {
+    presenting.wasFull = win.isFullScreen();
+    win.webContents.send('present-event', { type: 'started', presenterView: true, deckId, start });
+    if (isMac) win.setSimpleFullScreen(true); else win.setFullScreen(true);
+  } else win?.webContents.send('present-event', { type: 'started', presenterView: false, deckId, start });
+  remotePush();
+  return { ok: true, presenterView: wantPresenter };
+}
+function endPresentation(silent) {
+  const was = presenting;
+  presenting = null;
+  if (audienceWin && !audienceWin.isDestroyed()) { const w = audienceWin; audienceWin = null; w.destroy(); }
+  if (was && win && !win.isDestroyed()) {
+    if (was.presenterView && !was.rehearse) { if (isMac) win.setSimpleFullScreen(false); else win.setFullScreen(false); }
+    if (!silent) win.webContents.send('present-event', { type: 'ended' });
+    win.focus();
+  }
+  if (!silent) remotePush();
+}
+ipcMain.handle('present-start', (_e, req) => startPresentation(req || {}));
+ipcMain.handle('present-end', () => { endPresentation(); return true; });
+ipcMain.handle('displays', () => ({ displays: displaysOut(), want: loadConfig().presentDisplay || 'auto', presenterView: loadConfig().presenterView !== false }));
+ipcMain.handle('present-settings', async (_e, s = {}) => {
+  const c = loadConfig();
+  if ('display' in s) c.presentDisplay = String(s.display || 'auto');
+  if ('presenterView' in s) c.presenterView = !!s.presenterView;
+  await saveConfig();
+  return { displays: displaysOut(), want: c.presentDisplay || 'auto', presenterView: c.presenterView !== false };
+});
+function presentCommand(cmd) {
+  if (!presenting) return false;
+  if (cmd && cmd.a === 'end') { endPresentation(); return true; }
+  if (audienceWin && !audienceWin.isDestroyed()) audienceWin.webContents.send('present-cmd', cmd);
+  else win?.webContents.send('present-cmd', cmd); // rehearsing on one screen: the presenter view runs the show
+  return true;
+}
+ipcMain.on('present-cmd', (_e, cmd) => presentCommand(cmd));
+ipcMain.on('present-state', (e, st) => {
+  if (!presenting) return;
+  presenting.state = st;
+  if (win && !win.isDestroyed() && e.sender !== win.webContents) win.webContents.send('present-state', st);
+  remotePush();
+});
+
+/* ---------- phone remote ----------
+   A small web server on the local network, like Oholio Present's. A phone on the same Wi-Fi opens it (usually
+   by scanning the QR code in Settings) and gets the remote page. The page receives the live state as a
+   stream (server-sent events) and sends button presses back as small POST requests. Every request needs
+   the 4-digit code shown in Settings. It is off until it is switched on. */
+const http = require('http');
+const dgram = require('dgram');
+const REMOTE_PORT = 4290;
+const remote = { server: null, port: 0, pin: '', state: '{}', clients: new Set(), fails: new Map(), error: '', idle: null, pref: '' };
+const VIRTUAL = /(vEthernet|Hyper-V|VirtualBox|VMware|VMnet|vboxnet|Docker|WSL|Loopback|Bluetooth|Tailscale|ZeroTier|Npcap|TAP-|OpenVPN|WireGuard|utun|awdl|llw|bridge|anpi|gif|stf)/i;
+function primaryIPv4() {
+  return new Promise((resolve) => {
+    let done = false;
+    const s = dgram.createSocket('udp4');
+    const fin = (ip) => { if (done) return; done = true; try { s.close(); } catch (_) { /* closed */ } resolve(ip || ''); };
+    s.on('error', () => fin(''));
+    try { s.connect(53, '8.8.8.8', () => { try { fin(s.address().address); } catch (_) { fin(''); } }); } catch (_) { fin(''); }
+    setTimeout(() => fin(''), 1000);
+  });
+}
+let portNames = null;
+function macPortNames() {
+  if (portNames || !isMac) return Promise.resolve(portNames || {});
+  return new Promise((resolve) => execFile('/usr/sbin/networksetup', ['-listallhardwareports'], { timeout: 3000 }, (err, out) => {
+    portNames = {};
+    if (!err) String(out).split(/\n\s*\n/).forEach((b) => { const n = /Hardware Port: (.+)/.exec(b), d = /Device: (\S+)/.exec(b); if (n && d) portNames[d[1]] = n[1].trim(); });
+    resolve(portNames);
+  }));
+}
+async function lanAddresses() {
+  const [primary, names] = await Promise.all([primaryIPv4(), macPortNames()]);
+  const out = [], seen = new Set();
+  for (const [dev, list] of Object.entries(os.networkInterfaces())) {
+    for (const a of list || []) {
+      if (a.family !== 'IPv4' && a.family !== 4) continue;
+      if (a.internal || a.address.startsWith('169.254.') || seen.has(a.address)) continue;
+      seen.add(a.address);
+      const name = names[dev] || dev;
+      out.push({ ip: a.address, name, virt: VIRTUAL.test(dev) || VIRTUAL.test(name), primary: a.address === primary });
+    }
+  }
+  const rank = (a) => (a.primary ? -10 : 0) + (a.virt ? 6 : 0) + (/^192\.168\./.test(a.ip) ? 0 : /^10\./.test(a.ip) ? 1 : /^172\.(1[6-9]|2\d|3[01])\./.test(a.ip) ? 2 : 3);
+  return out.sort((a, b) => rank(a) - rank(b));
+}
+let fwCache = { t: 0, v: null };
+function firewallStatus() {
+  if (Date.now() - fwCache.t < 20000 && fwCache.v) return Promise.resolve(fwCache.v);
+  const done = (v) => { fwCache = { t: Date.now(), v }; return v; };
+  if (process.platform === 'win32') {
+    return new Promise((resolve) => execFile('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', "Get-NetConnectionProfile | ForEach-Object { $_.InterfaceAlias + '=' + $_.NetworkCategory }"], { windowsHide: true, timeout: 6000 }, (err, out) => {
+      const nets = err ? [] : String(out).split(/\r?\n/).map((x) => x.trim()).filter(Boolean).map((x) => { const i = x.lastIndexOf('='); return { name: x.slice(0, i), kind: x.slice(i + 1) }; });
+      resolve(done({ os: 'win', nets, publicNet: nets.some((n) => /public/i.test(n.kind)) }));
+    }));
+  }
+  if (isMac) {
+    const fw = '/usr/libexec/ApplicationFirewall/socketfilterfw';
+    return new Promise((resolve) => execFile(fw, ['--getglobalstate'], { timeout: 3000 }, (e1, o1) => execFile(fw, ['--getblockall'], { timeout: 3000 }, (e2, o2) => {
+      resolve(done({ os: 'mac', on: !e1 && /enabled|State = [12]/i.test(String(o1)), blockAll: !e2 && /enabled/i.test(String(o2)) && !/disabled/i.test(String(o2)) }));
+    })));
+  }
+  return Promise.resolve(done({ os: process.platform }));
+}
+function windowsFirewallFix() {
+  if (process.platform !== 'win32') return Promise.resolve({ ok: false, error: 'Only needed on Windows.' });
+  return new Promise((resolve) => {
+    const exe = process.execPath;
+    const script = path.join(os.tmpdir(), `oholio-slides-firewall-${process.pid}.cmd`);
+    const lines = ['@echo off', 'chcp 65001 >nul',
+      `netsh advfirewall firewall delete rule name=all program="${exe}" >nul 2>&1`,
+      'netsh advfirewall firewall delete rule name="Oholio Slides phone remote" >nul 2>&1',
+      `netsh advfirewall firewall add rule name="Oholio Slides phone remote" dir=in action=allow program="${exe}" enable=yes profile=any`,
+      `netsh advfirewall firewall add rule name="Oholio Slides phone remote" dir=in action=allow protocol=TCP localport=${REMOTE_PORT}-${REMOTE_PORT + 9} enable=yes profile=any`,
+      'exit /b %errorlevel%'];
+    try { fsSync.writeFileSync(script, lines.join('\r\n') + '\r\n', 'utf8'); } catch (e) { return resolve({ ok: false, error: e.message }); }
+    const ps = `$p = Start-Process -FilePath '${script.replace(/'/g, "''")}' -Verb RunAs -WindowStyle Hidden -Wait -PassThru; exit $p.ExitCode`;
+    execFile('powershell.exe', ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command', ps], { windowsHide: true, timeout: 180000 }, (err, out, errOut) => {
+      try { fsSync.unlinkSync(script); } catch (_) { /* gone */ }
+      fwCache.t = 0;
+      if (!err) return resolve({ ok: true });
+      const msg = String(errOut || err.message || '');
+      resolve({ ok: false, cancelled: /cancel/i.test(msg), error: msg.split(/\r?\n/).find((x) => x.trim()) || 'Unknown error' });
+    });
+  });
+}
+function pinOk(given) {
+  const a = Buffer.from(String(given || '')), b = Buffer.from(remote.pin);
+  return a.length === b.length && b.length > 0 && crypto.timingSafeEqual(a, b);
+}
+function tooManyFails(ip) {
+  const f = remote.fails.get(ip);
+  if (!f) return false;
+  if (Date.now() - f.t > 60000) { remote.fails.delete(ip); return false; }
+  return f.n >= 10;
+}
+function noteFail(ip) {
+  const f = remote.fails.get(ip);
+  if (!f || Date.now() - f.t > 60000) remote.fails.set(ip, { n: 1, t: Date.now() }); else f.n++;
+}
+function sendClientCount() { win?.webContents.send('remote-clients', remote.clients.size); }
+/* what phones see: the show when presenting, otherwise the presentation open in the editor */
+function remoteStateNow() {
+  if (presenting) {
+    const st = presenting.state || {};
+    const d = decks.get(presenting.deckId);
+    return { presenting: true, deckId: presenting.deckId, ver: d ? d.ver : 0, ...st };
+  }
+  const idle = remote.idle || {};
+  const d = idle.deckId ? decks.get(idle.deckId) : null;
+  return { presenting: false, deckId: idle.deckId || null, ver: d ? d.ver : 0, title: idle.title || '', slide: idle.slide || 0, total: idle.total || 0, slides: idle.slides || [] };
+}
+function remotePush() {
+  if (!remote.server) return;
+  const json = JSON.stringify(remoteStateNow());
+  if (json === remote.state) return;
+  remote.state = json;
+  for (const c of remote.clients) { try { c.res.write(`data: ${json}\n\n`); } catch (_) { /* closed */ } }
+}
+ipcMain.on('remote-idle', (_e, st) => { remote.idle = st && typeof st === 'object' ? st : null; remotePush(); });
+const remoteThumbs = new Map();
+function remoteHandler(req, res) {
+  const url = new URL(req.url, 'http://x');
+  const ip = req.socket.remoteAddress || '';
+  const send = (code, body, type) => { res.writeHead(code, { 'Content-Type': type || 'text/plain; charset=utf-8', 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff' }); res.end(body); };
+  if (req.method === 'GET' && (url.pathname === '/' || url.pathname === '/index.html')) {
+    return fs.readFile(path.join(SRC, 'remote.html')).then((buf) => send(200, buf, 'text/html; charset=utf-8'), () => send(500, 'Missing remote page'));
+  }
+  if (req.method === 'GET' && (url.pathname === '/icon.png' || url.pathname === '/touch-icon.png')) {
+    const file = url.pathname === '/touch-icon.png' ? 'remote-touch.png' : 'remote-icon.png';
+    return fs.readFile(path.join(SRC, 'brand', file)).then((buf) => send(200, buf, 'image/png'), () => send(404, ''));
+  }
+  if (tooManyFails(ip)) return send(429, 'Too many wrong codes. Wait a minute and try again.');
+  const given = req.headers['x-oholio-pin'] || url.searchParams.get('pin');
+  if (!pinOk(given)) { noteFail(ip); return send(401, 'Wrong code'); }
+  remote.fails.delete(ip);
+  if (req.method === 'GET' && url.pathname === '/ping') return send(200, 'ok');
+  if (req.method === 'GET' && url.pathname === '/thumb') {
+    const deckId = String(url.searchParams.get('d') || '');
+    const i = Math.max(0, parseInt(url.searchParams.get('i'), 10) || 0);
+    const d = decks.get(deckId);
+    if (!d) return send(404, '');
+    const key = `${deckId}:${d.ver}:${i}`;
+    const hit = remoteThumbs.get(key);
+    const reply = (buf) => { res.writeHead(200, { 'Content-Type': 'image/jpeg', 'Cache-Control': 'private, max-age=86400', 'Content-Length': buf.length }); res.end(buf); };
+    if (hit) return reply(hit);
+    return renderImage({ deckId, slide: i, width: 640, format: 'jpeg', quality: 78 }).then((buf) => {
+      if (!buf) return send(404, '');
+      remoteThumbs.set(key, buf);
+      if (remoteThumbs.size > 400) remoteThumbs.delete(remoteThumbs.keys().next().value);
+      reply(buf);
+    }).catch(() => send(500, ''));
+  }
+  if (req.method === 'GET' && url.pathname === '/events') {
+    res.writeHead(200, { 'Content-Type': 'text/event-stream; charset=utf-8', 'Cache-Control': 'no-store', Connection: 'keep-alive', 'X-Accel-Buffering': 'no' });
+    res.write('retry: 1500\n\n');
+    res.write(`data: ${JSON.stringify(remoteStateNow())}\n\n`);
+    const client = { res, ping: setInterval(() => { try { res.write(': ping\n\n'); } catch (_) { /* closed */ } }, 15000) };
+    remote.clients.add(client);
+    sendClientCount();
+    req.on('close', () => { clearInterval(client.ping); remote.clients.delete(client); sendClientCount(); });
+    return;
+  }
+  if (req.method === 'POST' && url.pathname === '/cmd') {
+    let body = '';
+    req.on('data', (c) => { body += c; if (body.length > 4096) req.destroy(); });
+    req.on('end', () => {
+      let cmd = null;
+      try { cmd = JSON.parse(body); } catch (_) { return send(400, 'Bad request'); }
+      if (!cmd || typeof cmd.a !== 'string') return send(400, 'Bad request');
+      if (cmd.a === 'start') win?.webContents.send('menu', cmd.here ? 'presentHere' : 'presentStart');
+      else if (!presentCommand(cmd) && cmd.a === 'goto') win?.webContents.send('remote-goto', cmd.i);
+      send(204, '');
+    });
+    return;
+  }
+  send(404, 'Not found');
+}
+async function remoteInfo(pref) {
+  if (pref !== undefined) remote.pref = pref || '';
+  const addrs = remote.server ? (await lanAddresses()).map((a) => ({ ...a, url: `http://${a.ip}:${remote.port}` })) : [];
+  const sel = addrs.find((a) => a.ip === remote.pref) || addrs[0];
+  if (sel) { addrs.splice(addrs.indexOf(sel), 1); addrs.unshift(sel); }
+  let qr = '';
+  if (sel) { try { qr = await require('qrcode').toDataURL(`${sel.url}/#k=${remote.pin}`, { margin: 1, width: 360, color: { dark: '#111111', light: '#FFFFFF' } }); } catch (_) { qr = ''; } }
+  const fw = remote.server ? await firewallStatus() : null;
+  return { on: !!remote.server, port: remote.port, pin: remote.pin, url: sel ? sel.url : '', addrs, qr, clients: remote.clients.size, error: remote.error, fw };
+}
+function remoteListen(port) {
+  return new Promise((resolve) => {
+    const srv = http.createServer(remoteHandler);
+    srv.once('error', (err) => resolve({ err }));
+    srv.listen(port, '0.0.0.0', () => resolve({ srv }));
+  });
+}
+function newPin() { return String(crypto.randomInt(0, 10000)).padStart(4, '0'); }
+async function remoteStart() {
+  const c = loadConfig();
+  if (!c.remotePin) { c.remotePin = newPin(); }
+  remote.pin = c.remotePin;
+  c.remoteOn = true; await saveConfig();
+  if (remote.server) return remoteInfo();
+  remote.error = '';
+  for (let port = REMOTE_PORT; port < REMOTE_PORT + 10; port++) {
+    const r = await remoteListen(port);
+    if (r.srv) { remote.server = r.srv; remote.port = port; remote.state = ''; return remoteInfo(); }
+    if (r.err && r.err.code !== 'EADDRINUSE') { remote.error = r.err.message; break; }
+  }
+  if (!remote.error) remote.error = 'No free network port was found.';
+  return remoteInfo();
+}
+async function remoteStop(keepSetting) {
+  for (const c of remote.clients) { clearInterval(c.ping); try { c.res.end(); } catch (_) { /* closed */ } }
+  remote.clients.clear();
+  if (remote.server) { remote.server.close(); if (remote.server.closeAllConnections) remote.server.closeAllConnections(); remote.server = null; }
+  remote.port = 0;
+  if (!keepSetting) { loadConfig().remoteOn = false; await saveConfig(); }
+  sendClientCount();
+}
+ipcMain.handle('remote', async (_e, req = {}) => {
+  switch (req.op) {
+    case 'info': return remoteInfo(req.pref);
+    case 'start': return remoteStart();
+    case 'stop': await remoteStop(); return remoteInfo();
+    case 'pin': {
+      const c = loadConfig();
+      c.remotePin = newPin(); remote.pin = c.remotePin; await saveConfig();
+      for (const cl of remote.clients) { try { cl.res.end(); } catch (_) { /* closed */ } }
+      return remoteInfo();
+    }
+    case 'firewall': return windowsFirewallFix();
+    default: throw new Error('Unknown remote request');
+  }
+});
+
+/* ---------- updates ----------
+   New versions are published on GitHub (mjdesigns-dev/oholio-slides › Releases). Each launch asks GitHub
+   for the newest release. On the Mac, installing downloads the zip, checks it byte for byte against the
+   release's checksum, unpacks it and swaps it in once the app has quit, then opens the new version (the app
+   isn't signed by Apple, so it can't use the usual macOS updater). On Windows, electron-updater downloads
+   the new installer and runs it quietly. */
+const UPDATE_OWNER = 'mjdesigns-dev', UPDATE_REPO = 'oholio-slides';
+const DOWNLOAD_PAGE = `https://${UPDATE_OWNER}.github.io/${UPDATE_REPO}/`;
+const UPDATE_API = process.env.OHOLIO_SLIDES_UPDATE_API || `https://api.github.com/repos/${UPDATE_OWNER}/${UPDATE_REPO}/releases/latest`;
+const UA = { 'User-Agent': 'Oholio-Slides' };
+let updateFound = null, updateBusy = false;
+function newerVersion(a, b) {
+  const x = String(a).split(/[.-]/).map((n) => parseInt(n, 10) || 0), y = String(b).split(/[.-]/).map((n) => parseInt(n, 10) || 0);
+  for (let i = 0; i < 3; i++) { if ((x[i] || 0) !== (y[i] || 0)) return (x[i] || 0) > (y[i] || 0); }
+  return false;
+}
+function appVersion() { return process.env.OHOLIO_SLIDES_TEST_VERSION || app.getVersion(); }
+function bundlePath() {
+  const m = app.getPath('exe').match(/^(.*?\.app)\/Contents\/MacOS\//);
+  return m ? m[1] : null;
+}
+function selfUpdate() {
+  if (process.platform === 'win32') return app.isPackaged ? { ok: true, win: true } : { ok: false, why: 'dev' };
+  if (!isMac || !app.isPackaged) return { ok: false, why: 'dev' };
+  const b = bundlePath();
+  if (!b) return { ok: false, why: 'dev' };
+  if (/\/AppTranslocation\//.test(b) || b.startsWith('/Volumes/')) return { ok: false, why: 'not-installed' };
+  try { fsSync.accessSync(path.dirname(b), fsSync.constants.W_OK); fsSync.accessSync(b, fsSync.constants.W_OK); } catch (_) { return { ok: false, why: 'permission' }; }
+  return { ok: true, bundle: b };
+}
+const runTool = (cmd, args) => new Promise((res, rej) => execFile(cmd, args, { timeout: 300000, maxBuffer: 1 << 20 }, (err, out) => (err ? rej(err) : res(String(out)))));
+async function checkForUpdate() {
+  if (!app.isPackaged && !process.env.OHOLIO_SLIDES_UPDATE_API) return { state: 'none', version: appVersion(), dev: true };
+  const r = await net.fetch(UPDATE_API, { headers: { ...UA, Accept: 'application/vnd.github+json' }, signal: AbortSignal.timeout(20000) });
+  if (r.status === 404) return { state: 'none', version: appVersion() };
+  if (!r.ok) throw new Error('GitHub answered ' + r.status);
+  const j = await r.json();
+  const v = String(j.tag_name || '').replace(/^v/i, '');
+  if (!v || !newerVersion(v, appVersion())) return { state: 'none', version: appVersion() };
+  const assets = Array.isArray(j.assets) ? j.assets : [];
+  const isWin = process.platform === 'win32';
+  const zip = isWin ? assets.find((a) => /\.exe$/i.test(a.name)) : assets.find((a) => /\.zip$/i.test(a.name) && /mac/i.test(a.name)) || assets.find((a) => /\.zip$/i.test(a.name));
+  const yml = assets.find((a) => (isWin ? /^latest\.yml$/i : /^latest-mac\.yml$/i).test(a.name));
+  updateFound = { version: v, notes: String(j.body || '').slice(0, 2000), zip: zip?.browser_download_url || null, size: zip?.size || 0, zipName: zip?.name || '', yml: yml?.browser_download_url || null };
+  const can = selfUpdate();
+  const has = !!updateFound.zip && !!updateFound.yml;
+  return { state: 'available', version: v, current: appVersion(), notes: updateFound.notes, size: updateFound.size, canInstall: can.ok && has, why: can.ok ? (has ? null : 'no-zip') : can.why, page: DOWNLOAD_PAGE };
+}
+async function expectedSha512(name) {
+  const r = await net.fetch(updateFound.yml, { headers: UA, signal: AbortSignal.timeout(20000) });
+  if (!r.ok) throw new Error('The update’s checksum didn’t download (' + r.status + ').');
+  const text = await r.text();
+  const lines = text.split(/\r?\n/);
+  for (let i = 0; i < lines.length; i++) {
+    const m = lines[i].match(/^\s*-?\s*url:\s*(.+?)\s*$/);
+    if (m && m[1].replace(/^['"]|['"]$/g, '') === name) {
+      for (let k = i + 1; k < Math.min(lines.length, i + 4); k++) { const s = lines[k].match(/^\s*sha512:\s*(\S+)/); if (s) return s[1]; }
+    }
+  }
+  const top = text.match(/^path:\s*(.+)$/m), sum = text.match(/^sha512:\s*(\S+)/m);
+  if (top && sum && top[1].trim() === name) return sum[1];
+  throw new Error('The update’s checksum is missing, so it wasn’t installed.');
+}
+const SWAP_SCRIPT = `#!/bin/bash
+# Oholio Slides update: waits for the app to quit, swaps in the new version, opens it.
+PID="$1"; OLD="$2"; NEW="$3"; TMP="$4"
+for i in $(seq 1 600); do kill -0 "$PID" 2>/dev/null || break; sleep 0.2; done
+BAK="$OLD.previous-version"
+rm -rf "$BAK"
+if mv "$OLD" "$BAK"; then
+  if mv "$NEW" "$OLD" 2>/dev/null || ditto "$NEW" "$OLD"; then
+    rm -rf "$BAK"
+  else
+    rm -rf "$OLD"; mv "$BAK" "$OLD"
+  fi
+fi
+xattr -dr com.apple.quarantine "$OLD" 2>/dev/null
+open "$OLD"
+rm -rf "$TMP"
+`;
+async function installUpdate(sender) {
+  if (updateBusy) return { ok: false, error: 'An update is already being installed.' };
+  if (!updateFound || !updateFound.zip) return { ok: false, error: 'There’s no update to install. Check for updates first.' };
+  const can = selfUpdate();
+  if (!can.ok) return { ok: false, why: can.why, page: DOWNLOAD_PAGE };
+  const progress = (m) => { try { sender.send('update-progress', m); } catch (_) { /* window closed */ } };
+  updateBusy = true;
+  if (can.win) return installUpdateWindows(progress);
+  const tmp = await fs.mkdtemp(path.join(os.tmpdir(), 'oholio-slides-update-'));
+  try {
+    const want = await expectedSha512(updateFound.zipName);
+    const r = await net.fetch(updateFound.zip, { headers: { ...UA, Accept: 'application/octet-stream' } });
+    if (!r.ok || !r.body) throw new Error('The download didn’t start (GitHub answered ' + r.status + ').');
+    const total = +r.headers.get('content-length') || updateFound.size || 0;
+    const zipPath = path.join(tmp, 'update.zip');
+    const fh = await fs.open(zipPath, 'w');
+    const hash = crypto.createHash('sha512');
+    let got = 0, last = 0;
+    try {
+      const reader = r.body.getReader();
+      for (;;) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        hash.update(value); await fh.write(value); got += value.length;
+        if (Date.now() - last > 120) { last = Date.now(); progress({ phase: 'download', got, total }); }
+      }
+    } finally { await fh.close(); }
+    progress({ phase: 'download', got, total: total || got });
+    if (hash.digest('base64') !== want) throw new Error('The download didn’t match the release exactly, so it wasn’t installed. Try again.');
+    progress({ phase: 'install' });
+    const out = path.join(tmp, 'unpacked');
+    await fs.mkdir(out);
+    await runTool('/usr/bin/ditto', ['-x', '-k', zipPath, out]);
+    const name = (await fs.readdir(out)).find((n) => n.endsWith('.app'));
+    if (!name) throw new Error('The download didn’t contain the app.');
+    const fresh = path.join(out, name);
+    const v = (await runTool('/usr/bin/plutil', ['-extract', 'CFBundleShortVersionString', 'raw', '-o', '-', path.join(fresh, 'Contents', 'Info.plist')])).trim();
+    if (v !== updateFound.version) throw new Error(`The download is version ${v}, not ${updateFound.version}.`);
+    await runTool('/usr/bin/xattr', ['-dr', 'com.apple.quarantine', fresh]).catch(() => {});
+    const script = path.join(tmp, 'swap.sh');
+    await fs.writeFile(script, SWAP_SCRIPT, { mode: 0o755 });
+    spawn('/bin/bash', [script, String(process.pid), can.bundle, fresh, tmp], { detached: true, stdio: 'ignore' }).unref();
+    progress({ phase: 'restart' });
+    setTimeout(() => { allowClose = true; quitting = true; app.quit(); }, 600);
+    return { ok: true };
+  } catch (err) {
+    updateBusy = false;
+    fs.rm(tmp, { recursive: true, force: true }).catch(() => {});
+    const m = String(err && err.message || err);
+    return { ok: false, error: AI_CONN_ERR.test(m) ? 'Couldn’t reach GitHub to download the update. Check your internet connection.' : m };
+  }
+}
+async function installUpdateWindows(progress) {
+  try {
+    const { autoUpdater } = require('electron-updater');
+    autoUpdater.autoDownload = false;
+    autoUpdater.autoInstallOnAppQuit = true;
+    autoUpdater.removeAllListeners('download-progress');
+    autoUpdater.on('download-progress', (p) => progress({ phase: 'download', got: p.transferred || 0, total: p.total || 0 }));
+    const r = await autoUpdater.checkForUpdates();
+    if (!r || !r.updateInfo || !newerVersion(r.updateInfo.version, appVersion())) throw new Error('There’s no newer version to install.');
+    await autoUpdater.downloadUpdate();
+    progress({ phase: 'restart' });
+    setTimeout(() => { allowClose = true; quitting = true; autoUpdater.quitAndInstall(true, true); }, 600);
+    return { ok: true };
+  } catch (err) {
+    updateBusy = false;
+    const m = String(err && err.message || err);
+    return { ok: false, error: AI_CONN_ERR.test(m) ? 'Couldn’t reach GitHub to download the update. Check your internet connection.' : m };
+  }
+}
+ipcMain.handle('update', async (e, req = {}) => {
+  switch (req.op) {
+    case 'info': return { version: appVersion(), page: DOWNLOAD_PAGE, packaged: app.isPackaged, platform: process.platform };
+    case 'check':
+      try { return await checkForUpdate(); } catch (err) {
+        const m = String(err && err.message || err);
+        return { state: 'error', error: AI_CONN_ERR.test(m) || /Timeout/i.test(m) ? 'Couldn’t reach GitHub to check for updates. Check your internet connection.' : 'Couldn’t check for updates: ' + m };
+      }
+    case 'install': return installUpdate(e.sender);
+    case 'page': shell.openExternal(DOWNLOAD_PAGE); return true;
+    default: throw new Error('Unknown update request');
+  }
+});
+
+/* ---------- who's using it: the first name for the dashboard greeting ---------- */
+ipcMain.handle('user-name', async () => {
+  const c = loadConfig();
+  if (c.userName) return c.userName;
+  let full = '';
+  if (isMac) { try { full = (await runTool('/usr/bin/id', ['-F'])).trim(); } catch (_) { full = ''; } }
+  if (!full) { try { full = os.userInfo().username || ''; } catch (_) { full = ''; } }
+  const first = full.split(/[\s._-]+/)[0] || '';
+  return first ? first.charAt(0).toUpperCase() + first.slice(1) : '';
+});
+ipcMain.handle('set-user-name', async (_e, name) => { loadConfig().userName = String(name || '').slice(0, 60); await saveConfig(); return true; });
+
+/* ---------- Satoshi: fetched once from Fontshare (free ITF license) and kept for offline use ---------- */
+ipcMain.handle('brand-font', async () => {
+  const dir = path.join(app.getPath('userData'), 'fonts', 'satoshi');
+  const cssPath = path.join(dir, 'satoshi.css');
+  try { await fs.access(cssPath); return { cssUrl: pathToFileURL(cssPath).href, cached: true }; } catch (_) { /* not cached yet */ }
+  const cssUrl = 'https://api.fontshare.com/v2/css?f[]=satoshi@300,400,500,700,900,301,401,501,701,901&display=swap';
+  const ua = { 'User-Agent': 'Mozilla/5.0 (Macintosh; Intel Mac OS X 14_0) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Safari/537.36' };
+  const res = await net.fetch(cssUrl, { headers: ua });
+  if (!res.ok) throw new Error('Fontshare responded ' + res.status);
+  let css = await res.text();
+  const woffs = [...new Set([...css.matchAll(/url\((['"]?)([^'")]+?\.woff2)\1\)/g)].map((m) => m[2]))];
+  if (!woffs.length) throw new Error('No font files found');
+  await fs.mkdir(dir, { recursive: true });
+  for (const u of woffs) {
+    const abs = u.startsWith('//') ? 'https:' + u : new URL(u, cssUrl).href;
+    const r = await net.fetch(abs, { headers: ua });
+    if (!r.ok) throw new Error('Font download failed');
+    const name = path.basename(new URL(abs).pathname);
+    await fs.writeFile(path.join(dir, name), Buffer.from(await r.arrayBuffer()));
+    css = css.split(u).join('./' + name);
+  }
+  css = css.replace(/,\s*url\((['"]?)(?:https?:)?\/\/[^)]*\)\s*format\([^)]*\)/g, '');
+  await fs.writeFile(cssPath, css);
+  return { cssUrl: pathToFileURL(cssPath).href, cached: false };
+});
+
+/* ---------- Icons: free icon sets through Iconify's public API (same sets as Oholio Design) ---------- */
+const ICON_API = 'https://api.iconify.design';
+const ICON_SETS = ['mdi', 'ph', 'tabler', 'lucide', 'la', 'icons8', 'fluent', 'material-symbols', 'mingcute', 'carbon', 'heroicons', 'ion', 'bi', 'iconoir', 'hugeicons'];
+const iconCache = new Map();
+async function iconGet(url) {
+  const hit = iconCache.get(url);
+  if (hit && Date.now() - hit.t < 24 * 3600e3) return hit.data;
+  const r = await net.fetch(url, { signal: AbortSignal.timeout(15000) });
+  if (!r.ok) throw Object.assign(new Error('The icon library answered ' + r.status), { status: r.status });
+  const data = await r.json();
+  iconCache.set(url, { t: Date.now(), data });
+  if (iconCache.size > 400) iconCache.delete(iconCache.keys().next().value);
+  return data;
+}
+ipcMain.handle('icons', async (_e, req = {}) => {
+  try {
+    if (req.op === 'search') {
+      const q = String(req.q || '').trim().slice(0, 60);
+      if (!q) return { ok: true, icons: [], total: 0 };
+      const limit = Math.min(240, Math.max(32, +req.limit || 96)), start = Math.max(0, +req.start || 0);
+      const d = await iconGet(`${ICON_API}/search?query=${encodeURIComponent(q)}&limit=${limit}&start=${start}&prefixes=${ICON_SETS.join(',')}`);
+      const icons = (d.icons || []).filter((id) => ICON_SETS.includes(String(id).split(':')[0]));
+      return { ok: true, icons, total: d.total || icons.length, more: (d.icons || []).length >= limit };
+    }
+    if (req.op === 'get') {
+      const by = {};
+      for (const id of (req.ids || []).slice(0, 240)) {
+        const [prefix, name] = String(id).split(':');
+        if (!ICON_SETS.includes(prefix) || !/^[a-z0-9-]+$/.test(name || '')) continue;
+        (by[prefix] = by[prefix] || []).push(name);
+      }
+      const out = {};
+      await Promise.all(Object.entries(by).map(async ([prefix, names]) => {
+        for (let i = 0; i < names.length; i += 60) {
+          const d = await iconGet(`${ICON_API}/${prefix}.json?icons=${names.slice(i, i + 60).join(',')}`);
+          const W = d.width || 16, H = d.height || 16;
+          for (const n of names.slice(i, i + 60)) {
+            const a = d.aliases && d.aliases[n];
+            const ic = d.icons && (d.icons[n] || (a && d.icons[a.parent]));
+            if (ic && typeof ic.body === 'string') out[`${prefix}:${n}`] = { body: ic.body.slice(0, 60000), width: ic.width || (a && a.width) || W, height: ic.height || (a && a.height) || H };
+          }
+        }
+      }));
+      return { ok: true, icons: out };
+    }
+    throw new Error('Unknown icon request');
+  } catch (err) {
+    const m = String(err && err.message || err);
+    return { ok: false, error: AI_CONN_ERR.test(m) || /TimeoutError|due to timeout/i.test(m) ? 'Couldn’t reach the icon library. Check your internet connection.' : m };
+  }
+});
+
+/* ---------- lifecycle ---------- */
+function handleOpen(p) {
+  if (!p || !/\.(oslides|pptx)$/i.test(p)) return;
+  if (win && rendererReady) openPathInWindow(p); else pendingOpen.push(p);
+}
+app.on('open-file', (e, p) => { e.preventDefault(); handleOpen(p); });
+const gotLock = app.requestSingleInstanceLock();
+if (!gotLock && !process.env.OHOLIO_SLIDES_USER_DATA) app.quit();
+app.on('second-instance', (_e, argv) => {
+  const p = argv.find((a) => /\.(oslides|pptx)$/i.test(a));
+  if (p) handleOpen(p);
+  if (win) { if (win.isMinimized()) win.restore(); win.focus(); }
+});
+app.whenReady().then(() => {
+  const allowed = ['local-fonts', 'clipboard-sanitized-write', 'fullscreen'];
+  session.defaultSession.setPermissionRequestHandler((_wc, permission, cb) => cb(allowed.includes(permission)));
+  session.defaultSession.setPermissionCheckHandler((_wc, permission) => allowed.includes(permission));
+  if (isMac && !app.isPackaged) app.dock?.setIcon?.(path.join(__dirname, 'build', 'icon.png'));
+  buildMenu();
+  createWindow();
+  const argFile = process.argv.slice(1).find((a) => /\.(oslides|pptx)$/i.test(a));
+  if (argFile) handleOpen(argFile);
+  if (loadConfig().remoteOn) remoteStart().catch(() => {});
+  screen.on('display-added', () => win?.webContents.send('displays-changed'));
+  screen.on('display-removed', () => win?.webContents.send('displays-changed'));
+  app.on('activate', () => { if (!BrowserWindow.getAllWindows().length) createWindow(); });
+});
+app.on('window-all-closed', () => { if (!isMac) app.quit(); });
