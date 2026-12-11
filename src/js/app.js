@@ -131,7 +131,7 @@ const App = {
     if (run) return run();
     if (!ed) return;
     const edCmds = {
-      save: () => Editor.save(true), duplicateDeck: () => this.duplicateDeck(Editor.entry), export: () => Exporter.dialog(),
+      save: () => Editor.save(true), saveAs: () => Editor.saveAs(), duplicateDeck: () => this.duplicateDeck(Editor.entry), export: () => Exporter.dialog(),
       exportPptx: () => { Exporter.last.fmt = 'pptx'; Exporter.dialog(); }, exportPdf: () => { Exporter.last.fmt = 'pdf'; Exporter.dialog(); },
       slideSize: () => Editor.slideSizeDialog(), reveal: () => Native.lib({ op: 'reveal', id: Editor.entry.id }),
       undo: () => Editor.undo(), redo: () => Editor.redo(), selectAll: () => Editor.select(Editor.slide().els.filter((x) => !x.locked).map((x) => x.id)),
@@ -164,6 +164,8 @@ const App = {
       Native.onMenu((cmd) => this.menu(cmd));
       Native.onOpenPath((f) => this.openPath(f));
       Native.onThumb(({ id, url }) => Home.setThumb(id, url));
+      // a presentation's file was renamed or moved in Finder
+      Native.onLibChanged((e) => { Editor.renamedOutside(e); if (this.screen === 'home') Home.refresh(); else { const d = Home.decks.find((x) => x.id === e.id); if (d) Object.assign(d, e); } });
       Native.onPresentEvent((ev) => Player.onEvent(ev));
       Native.onPresentState((st) => Player.onState(st));
       Native.onPresentCmd((cmd) => Player.rehearse?.command(cmd));

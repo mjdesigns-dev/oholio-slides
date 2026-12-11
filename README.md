@@ -32,6 +32,10 @@ The first time you click **Photos**, it asks for a free Unsplash key. **Use my k
 
 **Two places at once.** Starting a new presentation (or using a template, or opening a PowerPoint file) asks where to save it. That file is the presentation's own copy, in the folder you chose (Documents › Church Slides, say). Oholio Slides keeps its own copy too, so every presentation always shows on the dashboard. Every save writes both, renaming renames both, and deleting moves both to the Trash. Double-clicking the copy in your folder opens the same presentation. If the copy in your folder was changed on another computer, the newer one is used. For older presentations, or to change the folder: ☰ › **Also save to a folder…** / **Save to a different folder…**.
 
+**Save As** (☰ › Save As…, File › Save As…, or ⇧⌘S) saves the presentation as it is now as a new file in a folder you pick (and in Oholio Slides), and you keep working on the new one; the original stays as it was last saved.
+
+**Renaming in Finder.** Rename either copy in Finder and the app takes the new name within a second: the dashboard, the title in the editor, and the other copy's file name all follow. The app remembers each file's identity (it survives renames and moves), so a copy moved to another folder and opened from there opens the same presentation.
+
 **Previews in Finder.** After each save, the app sets a picture of the first slide (with the Oholio Slides icon in the corner) as the file's icon, on both copies. Presentations from earlier versions get theirs a few seconds after the app opens. Files that haven't been through the app on this Mac show the Oholio Slides document icon.
 
 **The app's own folder:**

@@ -158,6 +158,7 @@ const Editor = {
       { label: 'New presentation', icon: 'slides', key: MOD + 'N', onClick: () => App.newDeck() },
       { label: 'Open…', icon: 'fileOpen', key: MOD + 'O', onClick: () => App.openFile() },
       { label: 'Save', icon: 'cloudUp', key: MOD + 'S', onClick: () => this.save(true) },
+      { label: 'Save As…', icon: 'save', key: MOD + '⇧S', onClick: () => this.saveAs() },
       { label: this.autosave ? 'Turn auto-save off' : 'Turn auto-save on', icon: 'refresh', onClick: () => this.setAutosave(!this.autosave) },
       '-',
       { label: this.entry?.template ? 'Save as a new template…' : 'Save as template…', icon: 'deck', onClick: () => this.saveAsTemplate() },
@@ -206,6 +207,35 @@ const Editor = {
         onClose: () => { if (!done) resolve(false); },
       });
     });
+  },
+  /* Save As: the presentation as it is now becomes a new file somewhere else (and in Oholio Slides), and
+     you keep working on the new one. The original stays as it was last saved. */
+  async saveAs() {
+    if (!this.doc || !this.entry || !Native) return;
+    const base = ($('#docName').value || '').trim() || this.entry.name || 'Untitled presentation';
+    const where = await App.chooseSave(base, 'Save As');
+    if (!where) return;
+    try {
+      this.endEdit();
+      if (this.autosave && this.dirty) await this.save();
+      const media = Media.unsent(this.doc);
+      await Native.deckPush({ id: this.entry.id, json: JSON.stringify(this.doc), media });
+      media.forEach((m) => Media.sent.add(m.id));
+      const r = await Native.lib({ op: 'saveAs', id: this.entry.id, name: where.name, link: where.path });
+      this.discard();
+      await App.openDeck(r);
+      if (r.linkError) toast(r.linkError, 'error', 7000);
+      else toast(`Saved as “${r.name}”${r.linkLabel ? ` in ${r.linkLabel}` : ''}. You’re working on the new one now.`, 'ok', 4500);
+    } catch (err) { toast('Couldn’t save it there: ' + (err.message || err), 'error', 7000); }
+  },
+  /* the file was renamed or moved in Finder: show its new name */
+  renamedOutside(e) {
+    if (!this.entry || this.entry.id !== e.id) return;
+    this.entry = { ...this.entry, ...e };
+    const n = $('#docName');
+    if (n && document.activeElement !== n) n.value = e.name;
+    this.updateSaveState();
+    this.sendIdle?.();
   },
   /* the presentation's own copy in a folder the person picks (saved along with the app's copy) */
   async chooseLink() {
@@ -972,9 +1002,11 @@ const Editor = {
     try {
       const json = JSON.stringify(this.doc);
       const media = Media.unsent(this.doc);
-      const r = await Native.lib({ op: 'save', id: this.entry.id, json, media, name: $('#docName').value.trim() || 'Untitled presentation' });
+      const r = await Native.lib({ op: 'save', id: this.entry.id, json, media, name: $('#docName').value.trim() || 'Untitled presentation', prevName: this.entry.name });
       media.forEach((m) => Media.sent.add(m.id));
       this.entry = { ...this.entry, ...r };
+      // renamed in Finder meanwhile: the window takes the new name
+      if (r.name && $('#docName') && document.activeElement !== $('#docName') && $('#docName').value.trim() !== r.name) $('#docName').value = r.name;
       // the copy in their own folder couldn't be written (a drive unplugged, say): say so once
       if (r.linkError && this._linkWarned !== this.entry.id) { this._linkWarned = this.entry.id; toast(r.linkError, 'error', 8000); }
       if (!r.linkError && this._linkWarned === this.entry.id) this._linkWarned = null;
@@ -1304,7 +1336,7 @@ const Editor = {
       if (key === 'v') { ev.preventDefault(); this.pasteAny(); return true; }
       if (key === 'd') { ev.preventDefault(); if (this.sel.length) this.duplicateSel(); else this.duplicateSlide(); return true; }
       if (key === 'a') { ev.preventDefault(); this.select(this.slide().els.filter((x) => !x.locked).map((x) => x.id)); return true; }
-      if (key === 's') { ev.preventDefault(); this.save(true); return true; }
+      if (key === 's') { ev.preventDefault(); if (ev.shiftKey) this.saveAs(); else this.save(true); return true; }
       if (key === 'enter') { ev.preventDefault(); Player.start(ev.shiftKey ? 0 : this.cur); return true; }
       if (key === '=' || key === '+') { ev.preventDefault(); this.setZoom(this.zoom * 1.2); return true; }
       if (key === '-') { ev.preventDefault(); this.setZoom(this.zoom / 1.2); return true; }

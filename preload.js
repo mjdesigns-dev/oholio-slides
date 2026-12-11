@@ -42,6 +42,7 @@ contextBridge.exposeInMainWorld('oholio', {
   ready: () => ipcRenderer.send('renderer-ready'),
   onMenu: on('menu'),
   onOpenPath: on('open-path'),
+  onLibChanged: (cb) => ipcRenderer.on('lib-changed', (_e, d) => cb(d)),
   onThumb: on('thumb-updated'),
   onUpdateProgress: on('update-progress'),
   onPresentEvent: on('present-event'),

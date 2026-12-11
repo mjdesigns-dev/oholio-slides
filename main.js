@@ -92,6 +92,7 @@ function buildMenu() {
         { label: 'Your Presentations', accelerator: 'Shift+CmdOrCtrl+H', click: send('home') },
         { type: 'separator' },
         { label: 'Save', accelerator: 'CmdOrCtrl+S', click: send('save') },
+        { label: 'Save As…', accelerator: 'Shift+CmdOrCtrl+S', click: send('saveAs') },
         { label: 'Duplicate Presentation', click: send('duplicateDeck') },
         { label: 'Export…', accelerator: 'CmdOrCtrl+E', click: send('export') },
         { label: 'Export as PowerPoint…', click: send('exportPptx') },
@@ -366,6 +367,86 @@ async function renameLink(e) {
 }
 async function mtime(p) { try { return (await fs.stat(p)).mtimeMs; } catch (_) { return 0; } }
 
+/* ---------- renaming a presentation's file in Finder renames it in the app ----------
+   Each file's identity (disk + file number) is remembered after every write. Renaming or moving a file
+   in Finder keeps its identity, so when the remembered path is gone the app looks for the same file in
+   that folder (or, when it's opened from somewhere else, by its identity), and takes its new name. */
+async function fileId(p) { try { const st = await fs.stat(p); return `${st.dev}:${st.ino}`; } catch (_) { return null; } }
+async function rememberIds(e) {
+  e.fid = await fileId(e.path) || e.fid;
+  if (e.link) e.linkFid = await fileId(e.link) || e.linkFid; else delete e.linkFid;
+}
+async function findById(dir, fid) {
+  if (!fid) return null;
+  let names;
+  try { names = await fs.readdir(dir); } catch (_) { return null; }
+  for (const n of names) {
+    if (path.extname(n).toLowerCase() !== DECK_EXT) continue;
+    const p = path.join(dir, n);
+    if ((await fileId(p)) === fid) return p;
+  }
+  return null;
+}
+async function renameLibCopy(e) {
+  if (!e.owned || !inside(LIB.dir(), e.path)) return;
+  const target = await uniquePath(path.dirname(e.path), safeFile(e.name), DECK_EXT, e.path);
+  if (target !== e.path) { try { await fs.rename(e.path, target); e.path = target; } catch (_) { /* keep the old file name */ } }
+}
+// returns true when the entry changed (a file was renamed or moved outside the app)
+async function followRenames(e) {
+  let newName = null, changed = false;
+  if (e.link && e.linkFid && (await fileState(e.link)) === 'missing') {
+    const p = await findById(path.dirname(e.link), e.linkFid);
+    if (p) { e.link = p; newName = path.basename(p, DECK_EXT); changed = true; }
+  }
+  if (e.fid && (await fileState(e.path)) === 'missing') {
+    const p = await findById(path.dirname(e.path), e.fid);
+    if (p) { e.path = p; newName = newName || path.basename(p, DECK_EXT); changed = true; }
+  }
+  if (newName && newName !== e.name) {
+    e.name = newName.slice(0, 200);
+    // the other copy takes the same name
+    if (path.basename(e.path, DECK_EXT) !== safeFile(e.name)) await renameLibCopy(e);
+    if (e.link && path.basename(e.link, DECK_EXT) !== safeFile(e.name)) await renameLink(e);
+  }
+  if (changed) await rememberIds(e);
+  return changed;
+}
+// folders with presentations are watched, so a rename in Finder shows on the dashboard right away
+const dirWatchers = new Map();
+const changedDirs = new Set();
+let dirTimer = null;
+function syncWatchers() {
+  if (!libIndex) return;
+  const dirs = new Set();
+  for (const e of libIndex.decks) { dirs.add(path.dirname(e.path)); if (e.link) dirs.add(path.dirname(e.link)); }
+  for (const [d, w] of dirWatchers) if (!dirs.has(d)) { try { w.close(); } catch (_) { /* closed */ } dirWatchers.delete(d); }
+  for (const d of dirs) {
+    if (dirWatchers.has(d)) continue;
+    try {
+      const w = fsSync.watch(d, { persistent: false }, () => { changedDirs.add(d); clearTimeout(dirTimer); dirTimer = setTimeout(checkRenames, 700); });
+      w.on('error', () => { try { w.close(); } catch (_) { /* closed */ } dirWatchers.delete(d); });
+      dirWatchers.set(d, w);
+    } catch (_) { /* folder not there right now */ }
+  }
+}
+async function checkRenames() {
+  const dirs = new Set(changedDirs);
+  changedDirs.clear();
+  const changed = await libQueue(async () => {
+    await libLoad();
+    const out = [];
+    for (const e of libIndex.decks) {
+      if (!dirs.has(path.dirname(e.path)) && !(e.link && dirs.has(path.dirname(e.link)))) continue;
+      if (await followRenames(e)) out.push(e);
+    }
+    if (out.length) await libWrite();
+    return Promise.all(out.map(entryOut));
+  }).catch(() => []);
+  for (const e of changed) win?.webContents.send('lib-changed', e);
+  if (changed.length) { syncWatchers(); queueFileIcons(...changed.map((e) => e.id)); }
+}
+
 /* ---------- presentations in memory: the JSON and its pictures and videos ----------
    A .oslides file is a zip: presentation.json plus media/<id>.<ext>. The window sends only what changed
    (the JSON every save, new media once), and the zip is written from here. */
@@ -501,10 +582,16 @@ function scheduleThumb(id, delay = 1200) {
 
 ipcMain.handle('lib', (_e, req = {}) => libQueue(async () => {
   await libLoad();
+  try { return await libOp(req); } finally { syncWatchers(); }
+}));
+async function libOp(req) {
   const now = Date.now();
   switch (req.op) {
     case 'list': {
-      // drop entries whose files were deleted outside the app (but keep ones still downloading from iCloud)
+      // files renamed or moved in Finder since last time
+      let moved = false;
+      for (const e of libIndex.decks) if (await followRenames(e)) moved = true;
+      if (moved) await libWrite();
       const out = await Promise.all(libIndex.decks.map(entryOut));
       return { decks: out, dir: LIB.dir(), label: placeLabel(LIB.dir()) };
     }
@@ -520,6 +607,7 @@ ipcMain.handle('lib', (_e, req = {}) => libQueue(async () => {
       if (req.link && !req.template && path.resolve(path.dirname(String(req.link))) !== path.resolve(LIB.dir())) e.link = String(req.link);
       libIndex.decks.push(e);
       const linkError = await writeLink(e, d);
+      await rememberIds(e);
       await libWrite();
       scheduleThumb(id, 300);
       return { ...(await entryOut(e)), linkError };
@@ -527,9 +615,11 @@ ipcMain.handle('lib', (_e, req = {}) => libQueue(async () => {
     case 'save': {
       const e = findEntry(req.id);
       if (!e) throw new Error('That presentation is no longer in your library.');
+      const renamedOutside = await followRenames(e);
       const d = putDeck(e.id, req.json, req.media);
       await writeDeckFile(e.path, d);
-      if (req.name && req.name !== e.name) {
+      // a new name typed in the window is used, unless the file was renamed in Finder since the window last heard
+      if (req.name && req.name !== e.name && !renamedOutside && (!req.prevName || req.prevName === e.name)) {
         e.name = String(req.name).slice(0, 200);
         if (e.owned && inside(LIB.dir(), e.path)) {
           const target = await uniquePath(path.dirname(e.path), safeFile(e.name), DECK_EXT, e.path);
@@ -539,6 +629,7 @@ ipcMain.handle('lib', (_e, req = {}) => libQueue(async () => {
       }
       const linkError = await writeLink(e, d);
       Object.assign(e, { updated: now, ...d.size });
+      await rememberIds(e);
       await libWrite();
       scheduleThumb(e.id);
       return { ...(await entryOut(e)), linkError };
@@ -546,6 +637,7 @@ ipcMain.handle('lib', (_e, req = {}) => libQueue(async () => {
     case 'open': {
       const e = findEntry(req.id);
       if (!e) throw new Error('That presentation is no longer in your library.');
+      await followRenames(e);
       if (!(await ensureLocal(e.path))) throw new Error('This presentation is still in iCloud and hasn’t downloaded yet. Check that your computer is online, then try again.');
       let from = e.path;
       if (e.link && (await fileState(e.link)) === 'here' && (await mtime(e.link)) > (await mtime(e.path)) + 2000) from = e.link;
@@ -553,6 +645,7 @@ ipcMain.handle('lib', (_e, req = {}) => libQueue(async () => {
       decks.set(e.id, { json, media, ver: 1, size: deckMeta(json) });
       // keep the two copies the same
       if (from !== e.path) { try { await writeDeckFile(e.path, decks.get(e.id)); scheduleThumb(e.id, 1500); } catch (_) { /* written on the next save */ } }
+      await rememberIds(e);
       trimDecks([e.id, presenting?.deckId].filter(Boolean));
       e.opened = now;
       await libWrite();
@@ -565,10 +658,22 @@ ipcMain.handle('lib', (_e, req = {}) => libQueue(async () => {
       if (path.extname(p).toLowerCase() !== DECK_EXT) throw new Error('Not an Oholio Slides presentation');
       let e = libIndex.decks.find((d) => d.path === p || d.link === p);
       if (!e) {
+        // the same file, moved or renamed: follow it and take its name
+        const fid = await fileId(p);
+        e = fid ? libIndex.decks.find((d) => d.linkFid === fid || d.fid === fid) : null;
+        if (e) {
+          if (e.linkFid === fid) e.link = p; else e.path = p;
+          e.name = path.basename(p, DECK_EXT).slice(0, 200);
+          if (e.linkFid === fid) await renameLibCopy(e); else if (e.link) await renameLink(e);
+          await rememberIds(e);
+        }
+      }
+      if (!e) {
         e = { id: crypto.randomUUID(), name: path.basename(p, DECK_EXT), path: p, created: now, updated: now, owned: inside(LIB.dir(), p) };
         libIndex.decks.push(e);
       }
       e.opened = now;
+      if (!e.fid) await rememberIds(e);
       await libWrite();
       return entryOut(e);
     }
@@ -580,6 +685,7 @@ ipcMain.handle('lib', (_e, req = {}) => libQueue(async () => {
         if (target !== e.path) { try { await fs.rename(e.path, target); e.path = target; } catch (_) { /* keep the old file name */ } }
       }
       await renameLink(e);
+      await rememberIds(e);
       await libWrite();
       return entryOut(e);
     }
@@ -598,6 +704,7 @@ ipcMain.handle('lib', (_e, req = {}) => libQueue(async () => {
       delete d.link;
       libIndex.decks.push(d);
       try { await fs.copyFile(LIB.thumb(e.id), LIB.thumb(d.id)); } catch (_) { /* no thumbnail */ }
+      await rememberIds(d);
       await libWrite();
       queueFileIcons(d.id);
       return entryOut(d);
@@ -614,6 +721,7 @@ ipcMain.handle('lib', (_e, req = {}) => libQueue(async () => {
       await writeDeckFile(p, d);
       decks.set(id, d);
       const e = { id, name, path: p, created: now, updated: now, opened: 0, owned: true, template: true, ...d.size };
+      await rememberIds(e);
       libIndex.decks.push(e);
       try { await fs.mkdir(path.dirname(LIB.thumb(id)), { recursive: true }); await fs.copyFile(LIB.thumb(String(req.id)), LIB.thumb(id)); e.thumbAt = now; } catch (_) { /* no thumbnail yet */ }
       await libWrite();
@@ -659,14 +767,36 @@ ipcMain.handle('lib', (_e, req = {}) => libQueue(async () => {
       const d = decks.get(e.id) || await readDeckFile(e.path);
       const linkError = await writeLink(e, d);
       if (linkError) { delete e.link; throw new Error(linkError.replace(/ It’s still saved in Oholio Slides\.$/, '')); }
+      await rememberIds(e);
       await libWrite();
       queueFileIcons(e.id);
       return entryOut(e);
     }
     case 'revealLink': { const e = findEntry(req.id); if (e?.link) shell.showItemInFolder(e.link); return true; }
+    case 'saveAs': {
+      // "Save As…": the presentation as it is now becomes a new presentation, saved where the person chose
+      const src = decks.get(String(req.id));
+      if (!src) throw new Error('Open the presentation first.');
+      await fs.mkdir(LIB.dir(), { recursive: true });
+      const id = crypto.randomUUID();
+      const name = String(req.name || 'Untitled presentation').slice(0, 200);
+      const p = await uniquePath(LIB.dir(), safeFile(name));
+      const d = { json: src.json, media: new Map(src.media), ver: 1, size: deckMeta(src.json) };
+      await writeDeckFile(p, d);
+      decks.set(id, d);
+      const e = { id, name, path: p, created: now, updated: now, opened: now, owned: true, ...d.size };
+      if (req.link && path.resolve(path.dirname(String(req.link))) !== path.resolve(LIB.dir())) e.link = String(req.link);
+      libIndex.decks.push(e);
+      const linkError = await writeLink(e, d);
+      try { await fs.copyFile(LIB.thumb(String(req.id)), LIB.thumb(id)); e.thumbAt = now; } catch (_) { /* drawn below */ }
+      await rememberIds(e);
+      await libWrite();
+      scheduleThumb(id, 400);
+      return { ...(await entryOut(e)), linkError };
+    }
     default: throw new Error('Unknown library request');
   }
-}));
+}
 
 /* moving the whole folder somewhere else */
 async function moveAny(from, to) {
