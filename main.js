@@ -18,7 +18,10 @@ const isMac = process.platform === 'darwin';
 // on the Mac the app keeps running after its window closes (tests can ask for the same on other systems)
 const staysOpen = isMac || process.env.OHOLIO_SLIDES_STAY_OPEN === '1';
 const SRC = path.join(__dirname, 'src');
-const DECK_EXT = '.oslides';
+const DECK_EXT = '.os';            // Oholio Slides presentations
+const OLD_EXT = '.oslides';        // what versions before 0.7 used; still opened, and renamed to .os
+const isDeckFile = (p) => /\.(os|oslides)$/i.test(String(p || ''));
+const baseName = (p) => path.basename(String(p)).replace(/\.(os|oslides)$/i, '');
 const AI_CONN_ERR = /ENOTFOUND|ECONNREFUSED|ECONNRESET|ETIMEDOUT|EAI_AGAIN|net::ERR_|fetch failed|getaddrinfo|socket hang up|network/i;
 
 let win = null;
@@ -197,15 +200,16 @@ ipcMain.handle('choose-save-path', async (_e, { name, title } = {}) => {
     message: 'Choose a folder for this presentation. It also stays in Oholio Slides, and both copies save together.',
     buttonLabel: 'Save',
     defaultPath: path.join(dir || app.getPath('documents'), safeFile(name || 'Untitled presentation') + DECK_EXT),
-    filters: [{ name: 'Oholio Slides presentation', extensions: ['oslides'] }],
+    filters: [{ name: 'Oholio Slides presentation', extensions: ['os'] }],
     properties: ['createDirectory', 'showOverwriteConfirmation'],
   });
   if (res.canceled || !res.filePath) return null;
   let fp = res.filePath;
-  if (path.extname(fp).toLowerCase() !== DECK_EXT) fp += DECK_EXT;
+  if (!isDeckFile(fp)) fp += DECK_EXT;
+  else if (path.extname(fp).toLowerCase() === OLD_EXT) fp = fp.slice(0, -OLD_EXT.length) + DECK_EXT;
   c.lastSaveDir = path.dirname(fp);
   saveConfig().catch(() => {});
-  return { path: fp, name: path.basename(fp, DECK_EXT), label: placeLabel(path.dirname(fp)) };
+  return { path: fp, name: baseName(fp), label: placeLabel(path.dirname(fp)) };
 });
 /* pasting pictures: a picture copied from anywhere, or a picture or video file copied in Finder / Explorer */
 ipcMain.handle('clipboard-media', async () => {
@@ -284,7 +288,7 @@ ipcMain.on('close-cancel', () => { clearTimeout(closeTimer); quitting = false; }
 app.on('before-quit', () => { quitting = true; });
 
 /* ---------- where presentations are kept: iCloud Drive › Oholio Slides ----------
-   The folder holds one .oslides file per presentation. Its "App Data" folder holds the library list
+   The folder holds one .os file per presentation. Its "App Data" folder holds the library list
    (names and dates) and the thumbnails. Moving the folder moves all of it; on the same disk a move is
    a rename, so it's instant and never makes a second copy. */
 const ICLOUD_DRIVE = process.env.OHOLIO_SLIDES_ICLOUD_DIR || (process.platform === 'win32' ? path.join(os.homedir(), 'iCloudDrive') : path.join(os.homedir(), 'Library', 'Mobile Documents', 'com~apple~CloudDocs'));
@@ -339,7 +343,25 @@ async function libLoad() {
   if (libIndex) return libIndex;
   try { libIndex = JSON.parse(await fs.readFile(LIB.index(), 'utf8')); } catch (_) { libIndex = null; }
   if (!libIndex || !Array.isArray(libIndex.decks)) libIndex = { version: 1, decks: [] };
+  await migrateExt();
   return libIndex;
+}
+/* Presentations used to end in .oslides; now they end in .os. Renaming keeps every byte of the file (and
+   its identity, so Finder keeps tracking it). A file still only in iCloud is renamed once it downloads. */
+async function toNewExt(p) {
+  if (!p || path.extname(p).toLowerCase() !== OLD_EXT) return p;
+  if ((await fileState(p)) !== 'here') return p;
+  const target = await uniquePath(path.dirname(p), baseName(p), DECK_EXT);
+  try { await fs.rename(p, target); return target; } catch (err) { console.warn('Rename to .os:', err.message); return p; }
+}
+async function migrateExt() {
+  let n = 0;
+  for (const e of libIndex.decks) {
+    const np = await toNewExt(e.path);
+    if (np !== e.path) { e.path = np; n++; }
+    if (e.link) { const nl = await toNewExt(e.link); if (nl !== e.link) { e.link = nl; n++; } }
+  }
+  if (n) await libWrite();
 }
 async function libWrite() { await writeAtomic(LIB.index(), JSON.stringify(libIndex)); }
 const findEntry = (id) => libIndex.decks.find((d) => d.id === id);
@@ -349,14 +371,19 @@ async function entryOut(e) {
   try { await fs.access(LIB.thumb(e.id)); thumbUrl = pathToFileURL(LIB.thumb(e.id)).href + '?v=' + (e.thumbAt || e.updated || 0); } catch (_) { /* no thumbnail yet */ }
   const out = { ...e, missing: where === 'missing', cloud: where === 'cloud', thumbUrl };
   if (e.link) { out.linkLabel = placeLabel(path.dirname(e.link)); out.linkFolder = path.basename(path.dirname(e.link)); }
+  const notice = moveNotices.get(e.id);
+  if (notice) { out.notice = notice; moveNotices.delete(e.id); }
   return out;
 }
 /* the second copy of a presentation, in a folder the person chose: written every time the app's copy is */
-async function writeLink(e, d) {
-  if (!e.link) return null;
+async function writeLink(e, d, fresh = false) {
+  if (!e.link || e.linkLost) return null;
   try {
-    await fs.mkdir(path.dirname(e.link), { recursive: true });
-    await writeDeckFile(e.link, d);
+    const st = await fileState(e.link);
+    if (st === 'missing' && !fresh) { e.linkLost = true; return null; } // moved or deleted outside the app: don't make a new one
+    const buf = await deckBuffer(d, e.id);
+    if (st === 'here') await writeInPlace(e.link, buf);
+    else { await fs.mkdir(path.dirname(e.link), { recursive: true }); await writeAtomic(e.link, buf); }
     return null;
   } catch (err) { return `The copy in ${placeLabel(path.dirname(e.link))} couldn’t be saved (${err.code || err.message}). It’s still saved in Oholio Slides.`; }
 }
@@ -371,17 +398,84 @@ async function mtime(p) { try { return (await fs.stat(p)).mtimeMs; } catch (_) {
    Each file's identity (disk + file number) is remembered after every write. Renaming or moving a file
    in Finder keeps its identity, so when the remembered path is gone the app looks for the same file in
    that folder (or, when it's opened from somewhere else, by its identity), and takes its new name. */
-async function fileId(p) { try { const st = await fs.stat(p); return `${st.dev}:${st.ino}`; } catch (_) { return null; } }
+async function fileId(p) { try { const st = await fs.stat(p, { bigint: true }); return `${st.dev}:${st.ino}`; } catch (_) { return null; } }
+/* macOS keeps track of a file wherever it's moved on the same disk: a "file reference" (disk id + file
+   number) always leads to its current place. Asked through osascript only when a file has gone missing. */
+const JXA_FILEREF = `ObjC.import('Foundation');
+function run(argv) {
+  var out = [];
+  for (var i = 1; i < argv.length; i++) {
+    var r = '';
+    try {
+      if (argv[0] === 'ref') { var u = $.NSURL.fileURLWithPath(argv[i]).fileReferenceURL; r = (u && !u.isNil()) ? u.absoluteString.js : ''; }
+      else { var v = $.NSURL.URLWithString(argv[i]).filePathURL; r = (v && !v.isNil()) ? v.path.js : ''; }
+    } catch (e) { r = ''; }
+    out.push(r);
+  }
+  return out.join('\\n');
+}`;
+function fileRefJxa(args) {
+  if (!isMac) return Promise.resolve('');
+  return new Promise((res) => execFile('/usr/bin/osascript', ['-l', 'JavaScript', '-e', JXA_FILEREF, ...args], { timeout: 15000 }, (err, out) => res(err ? '' : String(out).replace(/\n$/, ''))));
+}
+// the disk id macOS uses in file references, learned once per disk
+const volIds = new Map();
+async function learnVolume(p, dev) {
+  if (!isMac || volIds.has(dev)) return;
+  const known = loadConfig().volIds?.[dev];
+  if (known) { volIds.set(dev, known); return; }
+  volIds.set(dev, null);
+  const ref = await fileRefJxa(['ref', p]);
+  const m = /\.file\/id=(\d+)\.(\d+)/.exec(ref);
+  if (m) { volIds.set(dev, m[1]); const c = loadConfig(); c.volIds = { ...(c.volIds || {}), [dev]: m[1] }; saveConfig().catch(() => {}); } else volIds.delete(dev);
+}
+async function resolveMoved(fid) {
+  if (!isMac || !fid) return null;
+  const [dev, ino] = String(fid).split(':');
+  const vol = volIds.get(dev) || loadConfig().volIds?.[dev] || dev;
+  const p = (await fileRefJxa(['path', `file:///.file/id=${vol}.${ino}`])).trim();
+  if (!p || (await fileId(p)) !== fid) return null;
+  return p;
+}
+const inTrash = (p) => /[\\/]\.Trash(es)?([\\/]|$)/.test(p) || /[\\/]\$Recycle\.Bin[\\/]/i.test(p);
+// where a missing file went: { path } when found, { trashed } when it's in the Trash, null when unknown
+async function locate(p, fid) {
+  if (!fid) return null;
+  const q = (await findById(path.dirname(p), fid)) || (await resolveMoved(fid));
+  if (!q) return null;
+  return inTrash(q) ? { trashed: q } : { path: q };
+}
+const moveNotices = new Map();
+// a file that is a presentation's moved copy: same presentation id inside, or (files saved by older
+// versions) exactly the same slides as a presentation whose folder copy has gone missing
+async function jsonOf(p) { try { const z = await JSZip.loadAsync(await fs.readFile(p)); return await z.file('presentation.json')?.async('string'); } catch (_) { return null; } }
+async function findLostOwner(p, exceptId) {
+  const lost = [];
+  for (const d of libIndex.decks) {
+    if (d.id === exceptId || d.template || d.path === p || d.link === p) continue;
+    if (d.link && !d.linkLost && (await fileState(d.link)) !== 'missing') continue;
+    if (!d.link && !d.linkLost) continue;
+    lost.push(d);
+  }
+  if (!lost.length) return null;
+  const pid = await presentationIdOf(p);
+  if (pid) { const hit = lost.find((d) => d.id === pid); if (hit) return hit; }
+  const mine = await jsonOf(p);
+  if (!mine) return null;
+  for (const d of lost) if ((await fileState(d.path)) === 'here' && (await jsonOf(d.path)) === mine) return d;
+  return null;
+}
 async function rememberIds(e) {
   e.fid = await fileId(e.path) || e.fid;
   if (e.link) e.linkFid = await fileId(e.link) || e.linkFid; else delete e.linkFid;
+  for (const [p, f] of [[e.path, e.fid], [e.link, e.linkFid]]) if (p && f) learnVolume(p, f.split(':')[0]).catch(() => {});
 }
 async function findById(dir, fid) {
   if (!fid) return null;
   let names;
   try { names = await fs.readdir(dir); } catch (_) { return null; }
   for (const n of names) {
-    if (path.extname(n).toLowerCase() !== DECK_EXT) continue;
+    if (!isDeckFile(n)) continue;
     const p = path.join(dir, n);
     if ((await fileId(p)) === fid) return p;
   }
@@ -392,22 +486,36 @@ async function renameLibCopy(e) {
   const target = await uniquePath(path.dirname(e.path), safeFile(e.name), DECK_EXT, e.path);
   if (target !== e.path) { try { await fs.rename(e.path, target); e.path = target; } catch (_) { /* keep the old file name */ } }
 }
-// returns true when the entry changed (a file was renamed or moved outside the app)
+// returns true when the entry changed (a file was renamed, moved or trashed outside the app)
 async function followRenames(e) {
   let newName = null, changed = false;
-  if (e.link && e.linkFid && (await fileState(e.link)) === 'missing') {
-    const p = await findById(path.dirname(e.link), e.linkFid);
-    if (p) { e.link = p; newName = path.basename(p, DECK_EXT); changed = true; }
+  if (e.link) {
+    const st = await fileState(e.link);
+    if (st !== 'missing') { if (e.linkLost) { delete e.linkLost; changed = true; } }
+    else {
+      const r = await locate(e.link, e.linkFid);
+      if (r?.path) {
+        const movedTo = path.dirname(r.path) !== path.dirname(e.link) ? placeLabel(path.dirname(r.path)) : null;
+        e.link = r.path; delete e.linkLost; newName = baseName(r.path); changed = true;
+        if (movedTo) moveNotices.set(e.id, `“${newName}” moved to ${movedTo}. It saves there now (and in Oholio Slides).`);
+      } else if (r?.trashed) {
+        moveNotices.set(e.id, `The copy of “${e.name}” in ${placeLabel(path.dirname(e.link))} was moved to the Trash, so it isn’t saved there anymore. It’s still in Oholio Slides.`);
+        delete e.link; delete e.linkFid; delete e.linkLost; changed = true;
+      } else if (!e.linkLost) {
+        e.linkLost = true; changed = true;
+        moveNotices.set(e.id, `Oholio Slides can’t find the copy of “${e.name}” that was in ${placeLabel(path.dirname(e.link))}. It’s still saved in Oholio Slides. Double-click the file wherever it is now, or use ☰ › Save to a different folder…`);
+      }
+    }
   }
-  if (e.fid && (await fileState(e.path)) === 'missing') {
-    const p = await findById(path.dirname(e.path), e.fid);
-    if (p) { e.path = p; newName = newName || path.basename(p, DECK_EXT); changed = true; }
+  if ((await fileState(e.path)) === 'missing') {
+    const r = await locate(e.path, e.fid);
+    if (r?.path) { e.path = r.path; newName = newName || baseName(r.path); changed = true; }
   }
   if (newName && newName !== e.name) {
     e.name = newName.slice(0, 200);
     // the other copy takes the same name
-    if (path.basename(e.path, DECK_EXT) !== safeFile(e.name)) await renameLibCopy(e);
-    if (e.link && path.basename(e.link, DECK_EXT) !== safeFile(e.name)) await renameLink(e);
+    if (baseName(e.path) !== safeFile(e.name)) await renameLibCopy(e);
+    if (e.link && baseName(e.link) !== safeFile(e.name)) await renameLink(e);
   }
   if (changed) await rememberIds(e);
   return changed;
@@ -443,12 +551,12 @@ async function checkRenames() {
     if (out.length) await libWrite();
     return Promise.all(out.map(entryOut));
   }).catch(() => []);
-  for (const e of changed) win?.webContents.send('lib-changed', e);
+  for (const e of changed) { win?.webContents.send('lib-changed', { ...e, notice: moveNotices.get(e.id) || null }); moveNotices.delete(e.id); }
   if (changed.length) { syncWatchers(); queueFileIcons(...changed.map((e) => e.id)); }
 }
 
 /* ---------- presentations in memory: the JSON and its pictures and videos ----------
-   A .oslides file is a zip: presentation.json plus media/<id>.<ext>. The window sends only what changed
+   A .os file is a zip: presentation.json plus media/<id>.<ext>. The window sends only what changed
    (the JSON every save, new media once), and the zip is written from here. */
 const decks = new Map(); // id → { json, media: Map(mid → { mime, data }), ver, size }
 const MIME_EXT = { 'image/png': 'png', 'image/jpeg': 'jpg', 'image/gif': 'gif', 'image/webp': 'webp', 'image/svg+xml': 'svg', 'video/mp4': 'mp4', 'video/quicktime': 'mov', 'video/webm': 'webm', 'audio/mpeg': 'mp3', 'image/bmp': 'bmp', 'image/x-emf': 'emf', 'image/x-wmf': 'wmf', 'image/tiff': 'tif' };
@@ -469,16 +577,26 @@ async function readDeckFile(p) {
   }));
   return { json, media };
 }
-async function writeDeckFile(p, deck) {
+async function deckBuffer(deck, entryId) {
   const zip = new JSZip();
   zip.file('presentation.json', deck.json);
+  // which presentation this file belongs to, so a copy moved anywhere can find its way back
+  if (entryId) zip.file('oholio.json', JSON.stringify({ app: APP_NAME, presentation: entryId }));
   const refs = deckRefs(deck.json);
   for (const [id, m] of deck.media) {
     if (!refs.has(id)) continue;
     zip.file(`media/${id}.${MIME_EXT[m.mime] || 'bin'}`, m.data, { compression: 'STORE' });
   }
-  const out = await zip.generateAsync({ type: 'nodebuffer', compression: 'DEFLATE', compressionOptions: { level: 6 } });
-  await writeAtomic(p, out);
+  return zip.generateAsync({ type: 'nodebuffer', compression: 'DEFLATE', compressionOptions: { level: 6 } });
+}
+async function writeDeckFile(p, deck, entryId) { await writeAtomic(p, await deckBuffer(deck, entryId)); }
+// rewrite a file's contents without replacing the file, so Finder keeps tracking it (moves, tags, its icon)
+async function writeInPlace(p, buf) {
+  const fh = await fs.open(p, 'r+');
+  try { await fh.write(buf, 0, buf.length, 0); await fh.truncate(buf.length); await fh.sync().catch(() => {}); } finally { await fh.close(); }
+}
+async function presentationIdOf(p) {
+  try { const zip = await JSZip.loadAsync(await fs.readFile(p)); const f = zip.file('oholio.json'); return f ? JSON.parse(await f.async('string')).presentation || null : null; } catch (_) { return null; }
 }
 function deckOut(id) {
   const d = decks.get(id);
@@ -590,7 +708,23 @@ async function libOp(req) {
     case 'list': {
       // files renamed or moved in Finder since last time
       let moved = false;
-      for (const e of libIndex.decks) if (await followRenames(e)) moved = true;
+      for (const e of libIndex.decks) {
+        if (await followRenames(e)) moved = true;
+        else if ((!e.fid || (e.link && !e.linkFid)) && (await fileState(e.path)) === 'here') { await rememberIds(e); moved = true; }
+      }
+      if (libIndex.decks.some((d) => d.linkLost)) {
+        for (const b of [...libIndex.decks]) {
+          if (b.owned || b.link || b.template || inside(LIB.dir(), b.path) || (await fileState(b.path)) !== 'here') continue;
+          const a = await findLostOwner(b.path, b.id);
+          if (!a) continue;
+          a.link = b.path; delete a.linkLost; a.name = b.name;
+          await renameLibCopy(a);
+          await rememberIds(a);
+          libIndex.decks = libIndex.decks.filter((d) => d.id !== b.id);
+          try { await fs.unlink(LIB.thumb(b.id)); } catch (_) { /* none */ }
+          moved = true;
+        }
+      }
       if (moved) await libWrite();
       const out = await Promise.all(libIndex.decks.map(entryOut));
       return { decks: out, dir: LIB.dir(), label: placeLabel(LIB.dir()) };
@@ -601,12 +735,12 @@ async function libOp(req) {
       const id = crypto.randomUUID();
       const p = await uniquePath(dir, safeFile(req.name));
       const d = putDeck(id, req.json, req.media, true);
-      await writeDeckFile(p, d);
+      await writeDeckFile(p, d, id);
       const e = { id, name: String(req.name || 'Untitled presentation').slice(0, 200), path: p, created: now, updated: now, opened: now, owned: true, ...(req.template ? { template: true } : {}), ...d.size };
       // the person's own folder (unless they picked the Oholio Slides folder itself)
       if (req.link && !req.template && path.resolve(path.dirname(String(req.link))) !== path.resolve(LIB.dir())) e.link = String(req.link);
       libIndex.decks.push(e);
-      const linkError = await writeLink(e, d);
+      const linkError = await writeLink(e, d, true);
       await rememberIds(e);
       await libWrite();
       scheduleThumb(id, 300);
@@ -617,7 +751,7 @@ async function libOp(req) {
       if (!e) throw new Error('That presentation is no longer in your library.');
       const renamedOutside = await followRenames(e);
       const d = putDeck(e.id, req.json, req.media);
-      await writeDeckFile(e.path, d);
+      await writeDeckFile(e.path, d, e.id);
       // a new name typed in the window is used, unless the file was renamed in Finder since the window last heard
       if (req.name && req.name !== e.name && !renamedOutside && (!req.prevName || req.prevName === e.name)) {
         e.name = String(req.name).slice(0, 200);
@@ -638,13 +772,21 @@ async function libOp(req) {
       const e = findEntry(req.id);
       if (!e) throw new Error('That presentation is no longer in your library.');
       await followRenames(e);
+      if ((await fileState(e.path)) === 'missing' && e.link && !e.linkLost && (await fileState(e.link)) === 'here') {
+        const p = await uniquePath(LIB.dirFor(!!e.template), safeFile(e.name));
+        await fs.mkdir(path.dirname(p), { recursive: true });
+        await fs.copyFile(e.link, p);
+        e.path = p; e.owned = true;
+      }
       if (!(await ensureLocal(e.path))) throw new Error('This presentation is still in iCloud and hasn’t downloaded yet. Check that your computer is online, then try again.');
+      e.path = await toNewExt(e.path);
+      if (e.link) e.link = await toNewExt(e.link);
       let from = e.path;
       if (e.link && (await fileState(e.link)) === 'here' && (await mtime(e.link)) > (await mtime(e.path)) + 2000) from = e.link;
       const { json, media } = await readDeckFile(from);
       decks.set(e.id, { json, media, ver: 1, size: deckMeta(json) });
       // keep the two copies the same
-      if (from !== e.path) { try { await writeDeckFile(e.path, decks.get(e.id)); scheduleThumb(e.id, 1500); } catch (_) { /* written on the next save */ } }
+      if (from !== e.path) { try { await writeDeckFile(e.path, decks.get(e.id), e.id); scheduleThumb(e.id, 1500); } catch (_) { /* written on the next save */ } }
       await rememberIds(e);
       trimDecks([e.id, presenting?.deckId].filter(Boolean));
       e.opened = now;
@@ -653,23 +795,34 @@ async function libOp(req) {
       return { entry: await entryOut(e), deck: deckOut(e.id) };
     }
     case 'register': {
-      // a .oslides file opened from Finder or Explorer: it joins the library where it is
-      const p = String(req.path || '');
-      if (path.extname(p).toLowerCase() !== DECK_EXT) throw new Error('Not an Oholio Slides presentation');
+      // a .os file opened from Finder or Explorer: it joins the library where it is
+      let p = String(req.path || '');
+      if (!isDeckFile(p)) throw new Error('Not an Oholio Slides presentation');
+      if (!libIndex.decks.some((d) => d.path === p || d.link === p)) p = await toNewExt(p);
       let e = libIndex.decks.find((d) => d.path === p || d.link === p);
       if (!e) {
         // the same file, moved or renamed: follow it and take its name
         const fid = await fileId(p);
         e = fid ? libIndex.decks.find((d) => d.linkFid === fid || d.fid === fid) : null;
         if (e) {
-          if (e.linkFid === fid) e.link = p; else e.path = p;
-          e.name = path.basename(p, DECK_EXT).slice(0, 200);
-          if (e.linkFid === fid) await renameLibCopy(e); else if (e.link) await renameLink(e);
+          if (e.linkFid === fid) { e.link = p; delete e.linkLost; } else e.path = p;
+        } else {
+          // copied to another disk (a new file number): the presentation id inside the file says whose it is,
+          // as long as that presentation's own copy isn't still where it was (then this is a separate copy)
+          const cand = await findLostOwner(p);
+          if (cand) {
+            e = cand;
+            if (inside(LIB.dir(), p)) e.path = p; else { e.link = p; delete e.linkLost; }
+          }
+        }
+        if (e) {
+          e.name = baseName(p).slice(0, 200);
+          if (e.link === p) await renameLibCopy(e); else if (e.link) await renameLink(e);
           await rememberIds(e);
         }
       }
       if (!e) {
-        e = { id: crypto.randomUUID(), name: path.basename(p, DECK_EXT), path: p, created: now, updated: now, owned: inside(LIB.dir(), p) };
+        e = { id: crypto.randomUUID(), name: baseName(p), path: p, created: now, updated: now, owned: inside(LIB.dir(), p) };
         libIndex.decks.push(e);
       }
       e.opened = now;
@@ -718,7 +871,7 @@ async function libOp(req) {
       const name = String(req.name || 'Untitled template').slice(0, 200);
       const p = await uniquePath(LIB.tdir(), safeFile(name));
       const d = { json: src.json, media: new Map(src.media), ver: 1, size: deckMeta(src.json) };
-      await writeDeckFile(p, d);
+      await writeDeckFile(p, d, id);
       decks.set(id, d);
       const e = { id, name, path: p, created: now, updated: now, opened: 0, owned: true, template: true, ...d.size };
       await rememberIds(e);
@@ -752,7 +905,7 @@ async function libOp(req) {
     case 'path': { const e = findEntry(req.id); return e ? e.path : null; }
     case 'setLink': {
       const e = findEntry(req.id); if (!e) return null;
-      if (!req.link) { delete e.link; await libWrite(); return entryOut(e); }
+      if (!req.link) { delete e.link; delete e.linkLost; delete e.linkFid; await libWrite(); return entryOut(e); }
       const link = String(req.link);
       if (path.resolve(path.dirname(link)) === path.resolve(LIB.dir())) throw new Error('That’s the Oholio Slides folder itself. Pick another folder.');
       if (req.name) {
@@ -763,9 +916,10 @@ async function libOp(req) {
         }
       }
       e.link = link;
+      delete e.linkLost;
       await ensureLocal(e.path);
       const d = decks.get(e.id) || await readDeckFile(e.path);
-      const linkError = await writeLink(e, d);
+      const linkError = await writeLink(e, d, true);
       if (linkError) { delete e.link; throw new Error(linkError.replace(/ It’s still saved in Oholio Slides\.$/, '')); }
       await rememberIds(e);
       await libWrite();
@@ -782,12 +936,12 @@ async function libOp(req) {
       const name = String(req.name || 'Untitled presentation').slice(0, 200);
       const p = await uniquePath(LIB.dir(), safeFile(name));
       const d = { json: src.json, media: new Map(src.media), ver: 1, size: deckMeta(src.json) };
-      await writeDeckFile(p, d);
+      await writeDeckFile(p, d, id);
       decks.set(id, d);
       const e = { id, name, path: p, created: now, updated: now, opened: now, owned: true, ...d.size };
       if (req.link && path.resolve(path.dirname(String(req.link))) !== path.resolve(LIB.dir())) e.link = String(req.link);
       libIndex.decks.push(e);
-      const linkError = await writeLink(e, d);
+      const linkError = await writeLink(e, d, true);
       try { await fs.copyFile(LIB.thumb(String(req.id)), LIB.thumb(id)); e.thumbAt = now; } catch (_) { /* drawn below */ }
       await rememberIds(e);
       await libWrite();
@@ -856,7 +1010,7 @@ async function moveLibrary(newRoot) {
       const sub = path.relative(oldRoot, path.dirname(e.path));
       const dest = sub && !sub.startsWith('..') ? path.join(newRoot, sub) : newRoot;
       await fs.mkdir(dest, { recursive: true });
-      const target = await uniquePath(dest, path.basename(e.path, DECK_EXT));
+      const target = await uniquePath(dest, baseName(e.path));
       await moveAny(e.path, target);
       e.path = target; moved++;
     }
@@ -1718,7 +1872,7 @@ ipcMain.handle('icons', async (_e, req = {}) => {
 
 /* ---------- lifecycle ---------- */
 function handleOpen(p) {
-  if (!p || !/\.(oslides|pptx)$/i.test(p)) return;
+  if (!p || !/\.(os|oslides|pptx)$/i.test(p)) return;
   if (win && !win.isDestroyed() && rendererReady) { openPathInWindow(p); if (win.isMinimized()) win.restore(); win.show(); win.focus(); return; }
   pendingOpen.push(p);
   // the window was closed (the app keeps running on the Mac): open it, and the file opens once it's ready
@@ -1728,7 +1882,7 @@ app.on('open-file', (e, p) => { e.preventDefault(); handleOpen(p); });
 const gotLock = app.requestSingleInstanceLock();
 if (!gotLock && !process.env.OHOLIO_SLIDES_USER_DATA) app.quit();
 app.on('second-instance', (_e, argv) => {
-  const p = argv.find((a) => /\.(oslides|pptx)$/i.test(a));
+  const p = argv.find((a) => /\.(os|oslides|pptx)$/i.test(a));
   if (p) handleOpen(p);
   if (win) { if (win.isMinimized()) win.restore(); win.focus(); }
 });
@@ -1739,11 +1893,16 @@ app.whenReady().then(() => {
   if (isMac && !app.isPackaged) app.dock?.setIcon?.(path.join(__dirname, 'build', 'icon.png'));
   buildMenu();
   if (!win) createWindow();
-  const argFile = process.argv.slice(1).find((a) => /\.(oslides|pptx)$/i.test(a));
+  const argFile = process.argv.slice(1).find((a) => /\.(os|oslides|pptx)$/i.test(a));
   if (argFile) handleOpen(argFile);
   if (loadConfig().remoteOn) remoteStart().catch(() => {});
   // presentations saved by older versions get their Finder previews
   setTimeout(() => iconPass().catch(() => {}), 8000);
+  // after an update, tell macOS again which files this app opens (.os) so double-clicking and their icon work
+  if (isMac && app.isPackaged && loadConfig().lsVersion !== app.getVersion()) {
+    const bundle = path.resolve(process.execPath, '..', '..', '..');
+    execFile('/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister', ['-f', bundle], () => { loadConfig().lsVersion = app.getVersion(); saveConfig().catch(() => {}); });
+  }
   screen.on('display-added', () => win?.webContents.send('displays-changed'));
   screen.on('display-removed', () => win?.webContents.send('displays-changed'));
   // clicking the Dock icon after closing the window opens it again (the hidden drawing windows don't count)

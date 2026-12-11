@@ -99,7 +99,7 @@ const App = {
   },
   async openFile() {
     if (!Native) return;
-    const f = await Native.openFile({ filters: [{ name: 'Presentations', extensions: ['oslides', 'pptx'] }, { name: 'PowerPoint', extensions: ['pptx'] }, { name: 'Oholio Slides', extensions: ['oslides'] }] });
+    const f = await Native.openFile({ filters: [{ name: 'Presentations', extensions: ['os', 'oslides', 'pptx'] }, { name: 'PowerPoint', extensions: ['pptx'] }, { name: 'Oholio Slides', extensions: ['os', 'oslides'] }] });
     if (f) this.openPath(f);
   },
   async openPath(f) {
@@ -107,7 +107,7 @@ const App = {
       if (!(await this.leaveEditor())) return;
       return PptxImport.importNew(f.data, f.name);
     }
-    if (/\.oslides$/i.test(f.name)) {
+    if (/\.(os|oslides)$/i.test(f.name)) {
       const entry = await Native.lib({ op: 'register', path: f.path });
       return this.openDeck(entry);
     }

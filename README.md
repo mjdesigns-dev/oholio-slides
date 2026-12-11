@@ -34,7 +34,7 @@ The first time you click **Photos**, it asks for a free Unsplash key. **Use my k
 
 **Save As** (☰ › Save As…, File › Save As…, or ⇧⌘S) saves the presentation as it is now as a new file in a folder you pick (and in Oholio Slides), and you keep working on the new one; the original stays as it was last saved.
 
-**Renaming in Finder.** Rename either copy in Finder and the app takes the new name within a second: the dashboard, the title in the editor, and the other copy's file name all follow. The app remembers each file's identity (it survives renames and moves), so a copy moved to another folder and opened from there opens the same presentation.
+**Renaming in Finder.** Rename either copy in Finder and the app takes the new name within a second: the dashboard, the title in the editor, and the other copy's file name all follow. **Moving in Finder.** Move a presentation's file to any folder and the app follows it: macOS keeps track of a moved file on the same disk, and the app asks it where the file went whenever it goes missing (right away while the app is open, otherwise the next time it opens). From then on it saves there. The folder copy is rewritten in place on each save, so Finder keeps tracking it (and keeps its tags and preview). If the file was moved to the Trash, the app stops saving a copy there. If it can't be found (moved to another disk, say), the app doesn't make a new one: the title says the folder copy wasn't found, and double-clicking the file wherever it is now connects it again. Each file also carries its presentation's id inside, which is how a copy on another disk finds its way back.
 
 **Previews in Finder.** After each save, the app sets a picture of the first slide (with the Oholio Slides icon in the corner) as the file's icon, on both copies. Presentations from earlier versions get theirs a few seconds after the app opens. Files that haven't been through the app on this Mac show the Oholio Slides document icon.
 
@@ -42,12 +42,12 @@ The first time you click **Photos**, it asks for a free Unsplash key. **Use my k
 
 In one folder, **iCloud Drive › Oholio Slides** when iCloud Drive is on (otherwise **Documents › Oholio Slides**):
 
-- `Oholio Slides/*.oslides`: your presentations, one file each. A `.oslides` file is a zip with `presentation.json` and the pictures and videos it uses (`media/`).
-- `Oholio Slides/Templates/*.oslides`: your templates.
+- `Oholio Slides/*.os`: your presentations, one file each. A `.os` file is a zip with `presentation.json` and the pictures and videos it uses (`media/`). Versions before 0.7 used `.oslides`; those files are renamed to `.os` the first time 0.7 opens (nothing inside them changes), and `.oslides` files from elsewhere still open.
+- `Oholio Slides/Templates/*.os`: your templates.
 - `Oholio Slides/Uploads/`: pictures and videos you've uploaded, shown under **Uploads**.
 - `Oholio Slides/App Data/`: the library list, the uploads list and thumbnails. Leave this folder as it is.
 
-**Settings › Where presentations are kept** moves them to iCloud Drive, Documents or any folder you choose. Opening a `.oslides` file from Finder adds it to your list where it is. Opening a PowerPoint file makes a new Oholio Slides presentation from it and leaves the `.pptx` untouched.
+**Settings › Where presentations are kept** moves them to iCloud Drive, Documents or any folder you choose. Opening a `.os` file from Finder adds it to your list where it is. Opening a PowerPoint file makes a new Oholio Slides presentation from it and leaves the `.pptx` untouched.
 
 ## What it does
 

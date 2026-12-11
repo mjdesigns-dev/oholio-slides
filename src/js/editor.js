@@ -10,6 +10,7 @@ const Editor = {
   /* ---------- open and close ---------- */
   async open(entry, deck) {
     this.build();
+    if (entry.notice) setTimeout(() => toast(entry.notice, entry.linkLost ? 'error' : 'ok', 7000), 400);
     Media.clear();
     Media.load(deck.media, true);
     await Media.measureAll();
@@ -164,10 +165,10 @@ const Editor = {
       { label: this.entry?.template ? 'Save as a new template…' : 'Save as template…', icon: 'deck', onClick: () => this.saveAsTemplate() },
       { label: this.entry?.template ? 'Duplicate template' : 'Duplicate presentation', icon: 'duplicate', onClick: () => App.duplicateDeck(this.entry) },
       { label: 'Slide size…', icon: 'custom', onClick: () => this.slideSizeDialog() },
-      ...(this.entry?.template ? [] : this.entry?.link ? [
+      ...(this.entry?.template ? [] : this.entry?.link && !this.entry?.linkLost ? [
         { label: `Show in ${this.entry.linkFolder || 'your folder'}`, icon: 'folder', onClick: () => Native?.lib({ op: 'revealLink', id: this.entry.id }) },
         { label: 'Save to a different folder…', icon: 'fileOpen', onClick: () => this.chooseLink() },
-      ] : [{ label: 'Also save to a folder…', icon: 'fileOpen', onClick: () => this.chooseLink() }]),
+      ] : [{ label: this.entry?.linkLost ? 'Save to a different folder…' : 'Also save to a folder…', icon: 'fileOpen', onClick: () => this.chooseLink() }]),
       { label: 'Show in Oholio Slides folder', icon: 'folder', onClick: () => Native?.lib({ op: 'reveal', id: this.entry.id }) },
       '-',
       { label: 'Export…', icon: 'share', key: MOD + 'E', onClick: () => Exporter.dialog() },
@@ -231,7 +232,10 @@ const Editor = {
   /* the file was renamed or moved in Finder: show its new name */
   renamedOutside(e) {
     if (!this.entry || this.entry.id !== e.id) return;
+    if (!e.link) { delete this.entry.link; delete this.entry.linkLabel; delete this.entry.linkFolder; }
+    if (!e.linkLost) delete this.entry.linkLost;
     this.entry = { ...this.entry, ...e };
+    if (e.notice) toast(e.notice, e.linkLost ? 'error' : 'ok', 7000);
     const n = $('#docName');
     if (n && document.activeElement !== n) n.value = e.name;
     this.updateSaveState();
@@ -987,12 +991,14 @@ const Editor = {
     const st = state || (this.saving ? 'saving' : this.dirty ? 'dirty' : 'saved');
     const where = this.entry?.cloud || /iCloud/.test(App.storageLabel || '') ? 'iCloud' : 'your computer';
     const word = st === 'saving' ? 'Saving…' : st === 'error' ? 'Not saved' : st === 'dirty' ? (this.autosave ? 'Edited' : `Not saved · ${MOD}S to save`) : 'Saved';
-    const two = !!this.entry?.link && !this.entry?.template;
-    const word2 = st === 'saved' && two ? 'Saved in 2 places' : word;
+    const lost = !!this.entry?.linkLost && !this.entry?.template;
+    const two = !!this.entry?.link && !lost && !this.entry?.template;
+    const word2 = st === 'saved' && lost ? 'Saved in Oholio Slides · folder copy not found' : st === 'saved' && two ? 'Saved in 2 places' : word;
     b.innerHTML = `${icon(st === 'saved' ? 'cloudOk' : st === 'error' ? 'warn' : 'cloudUp', 13)}<span>${this.entry?.template ? 'Template · ' : ''}${word2} · ${n} slide${n === 1 ? '' : 's'}</span>`;
     b.title = st === 'saved' ? (two ? `Saved in ${this.entry.linkLabel} and in Oholio Slides (${where})` : `Saved to ${where}`) : st === 'error' ? 'Couldn’t save. Click to try again.' : this.autosave ? 'Saving automatically' : 'Click to save';
     b.dataset.state = st;
-    b.classList.toggle('unsaved', st === 'dirty' && !this.autosave);
+    b.classList.toggle('unsaved', (st === 'dirty' && !this.autosave) || (st === 'saved' && lost));
+    if (st === 'saved' && lost) b.title = `The copy that was in ${this.entry.linkLabel} isn’t there anymore. Double-click it wherever it is now to connect it again, or use ☰ › Save to a different folder…`;
   },
   async save(manual) {
     if (!this.doc || !this.entry || !Native) return;
@@ -1007,6 +1013,9 @@ const Editor = {
       this.entry = { ...this.entry, ...r };
       // renamed in Finder meanwhile: the window takes the new name
       if (r.name && $('#docName') && document.activeElement !== $('#docName') && $('#docName').value.trim() !== r.name) $('#docName').value = r.name;
+      if (r.notice) toast(r.notice, r.linkLost ? 'error' : 'ok', 7000);
+      if (!r.link) { delete this.entry.link; delete this.entry.linkLabel; delete this.entry.linkFolder; }
+      if (!r.linkLost) delete this.entry.linkLost;
       // the copy in their own folder couldn't be written (a drive unplugged, say): say so once
       if (r.linkError && this._linkWarned !== this.entry.id) { this._linkWarned = this.entry.id; toast(r.linkError, 'error', 8000); }
       if (!r.linkError && this._linkWarned === this.entry.id) this._linkWarned = null;

@@ -8,6 +8,8 @@ const Home = {
     try {
       const r = await Native.lib({ op: 'list' });
       this.decks = r.decks || [];
+      // copies moved, trashed or missing since last time
+      for (const d of this.decks) if (d.notice) toast(d.notice, d.linkLost ? 'error' : 'ok', 7000);
       App.storageLabel = r.label || '';
     } catch (err) { toast('Couldn’t read your presentations: ' + (err.message || err), 'error', 6000); }
     if (!this.name) { try { this.name = store.get('userName', '') || (await Native.userName()) || ''; } catch (_) { this.name = ''; } }
@@ -352,7 +354,7 @@ const Home = {
           info.inCloud ? el('button', { class: 'btn btn-small', onclick: () => this.moveStore('documents') }, icon('folder', 15), 'Move to Documents') : null,
           el('button', { class: 'btn btn-small', onclick: () => this.moveStore('choose') }, 'Choose a folder…'),
           el('button', { class: 'btn btn-small', onclick: () => Native.storage({ op: 'reveal' }) }, 'Show folder')),
-        el('p', { class: 'help' }, info.inCloud ? 'Saved to iCloud Drive, so they’re backed up and on your other Macs. Turn on Optimize Mac Storage in System Settings › your name › iCloud › Drive to keep older ones only in iCloud.' : 'Each presentation is one .oslides file in this folder.'));
+        el('p', { class: 'help' }, info.inCloud ? 'Saved to iCloud Drive, so they’re backed up and on your other Macs. Turn on Optimize Mac Storage in System Settings › your name › iCloud › Drive to keep older ones only in iCloud.' : 'Each presentation is one .os file in this folder.'));
     }
     const ds = await Native.displays().catch(() => null);
     pres.innerHTML = '';
