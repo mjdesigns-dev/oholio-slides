@@ -1,7 +1,7 @@
 {
   "name": "oholio-slides",
   "productName": "Oholio Slides",
-  "version": "0.5.0",
+  "version": "0.5.1",
   "description": "Oholio Slides: presentations with animations, PowerPoint import and export, and a phone remote.",
   "main": "main.js",
   "author": "MJ Designs",
