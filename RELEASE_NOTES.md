@@ -1,6 +1,7 @@
-- New presentations ask where to save them: each one is kept in your chosen folder and in Oholio Slides, and every save updates both
-- Pick several presentations at once: hover a card and tick the box at the top left, then Duplicate, Rename, Save as templates or Delete
-- A back arrow next to the title returns to the dashboard, and a save button next to Auto-save saves right away
-- Older presentations can get a folder copy too: ☰ › Also save to a folder…
+- Finder shows each presentation's first slide as its icon (both copies), and .oslides files have their own Oholio Slides icon
+- Uploads looks like Photos: a search box at the top and all your uploads underneath, the same in every presentation
+- Delete uploads right away (no question), or tick the box at a picture's top left to delete several at once
+- Upload in the Uploads panel adds files without dropping them all on the slide; click one to use it
+- Paste a picture with ⌘V (a screenshot, a picture copied from a website, or a file copied in Finder) and it goes into Uploads too
 
 Download: https://mjdesigns-dev.github.io/oholio-slides/

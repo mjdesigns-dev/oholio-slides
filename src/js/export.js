@@ -540,6 +540,25 @@ const RenderHost = {
       } catch (err) { return { error: String(err.message || err) }; }
     };
     window.renderSettle = () => nextFrame().then(() => true);
+    // the picture Finder shows for a presentation: its first slide, with the app's icon in the corner
+    window.iconJob = async ({ src, badge, size = 512 }) => {
+      const load = (u) => new Promise((res, rej) => { const i = new Image(); i.onload = () => res(i); i.onerror = () => rej(new Error('picture')); i.src = u; });
+      const [img, b] = await Promise.all([load(src), load(badge)]);
+      const c = document.createElement('canvas');
+      c.width = c.height = size;
+      const g = c.getContext('2d');
+      const pad = size * 0.06, max = size - pad * 2, ratio = img.width / img.height;
+      let w = max, h = max / ratio;
+      if (h > max) { h = max; w = max * ratio; }
+      const x = (size - w) / 2, y = Math.max(pad * 0.5, (size - h) / 2 - size * 0.02), rad = size * 0.022;
+      g.save(); g.shadowColor = 'rgba(20, 10, 50, 0.3)'; g.shadowBlur = size * 0.035; g.shadowOffsetY = size * 0.012;
+      g.beginPath(); g.roundRect(x, y, w, h, rad); g.fillStyle = '#ffffff'; g.fill(); g.restore();
+      g.save(); g.beginPath(); g.roundRect(x, y, w, h, rad); g.clip(); g.drawImage(img, x, y, w, h); g.restore();
+      g.beginPath(); g.roundRect(x + 0.5, y + 0.5, w - 1, h - 1, rad); g.strokeStyle = 'rgba(0, 0, 0, 0.14)'; g.lineWidth = Math.max(1, size / 256); g.stroke();
+      const bs = size * 0.2;
+      g.drawImage(b, Math.min(size - bs, x + w - bs * 0.78), Math.min(size - bs, y + h - bs * 0.78), bs, bs);
+      return c.toDataURL('image/png');
+    };
   },
   initPdf() {
     document.body.classList.add('mode-render', 'mode-pdf');

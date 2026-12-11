@@ -8,6 +8,7 @@ contextBridge.exposeInMainWorld('oholio', {
   platform: process.platform,
   saveFile: (opts) => ipcRenderer.invoke('save-file', opts),
   chooseSavePath: (opts) => ipcRenderer.invoke('choose-save-path', opts),
+  clipboardMedia: () => ipcRenderer.invoke('clipboard-media'),
   openFile: (opts) => ipcRenderer.invoke('open-file', opts),
   chooseFolder: (opts) => ipcRenderer.invoke('choose-folder', opts),
   writeFile: (dir, name, data) => ipcRenderer.invoke('write-file', { dir, name, data }),

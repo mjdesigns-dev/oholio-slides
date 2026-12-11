@@ -251,6 +251,7 @@ function busy(on, label = 'Working…') {
 /* ---------- modal ---------- */
 function openModal({ title, body, actions = [], wide = false, onClose, cls = '' }) {
   closeModal();
+  closePopover();
   const back = el('div', { class: 'modal-back', id: 'modalBack' });
   const box = el('div', { class: 'modal' + (wide ? ' modal-wide' : '') + (cls ? ' ' + cls : ''), role: 'dialog', 'aria-modal': 'true', 'aria-label': title });
   const head = el('div', { class: 'modal-head' }, el('h2', {}, title),

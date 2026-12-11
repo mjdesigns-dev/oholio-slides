@@ -1,12 +1,12 @@
 // Oholio Slides — Electron main process
 'use strict';
 
-const { app, BrowserWindow, Menu, dialog, ipcMain, shell, session, net, screen } = require('electron');
+const { app, BrowserWindow, Menu, dialog, ipcMain, shell, session, net, screen, clipboard } = require('electron');
 const path = require('path');
 const fs = require('fs/promises');
 const fsSync = require('fs');
 const os = require('os');
-const { pathToFileURL } = require('url');
+const { pathToFileURL, fileURLToPath } = require('url');
 const crypto = require('crypto');
 const { execFile, spawn } = require('child_process');
 const JSZip = require('jszip');
@@ -206,6 +206,47 @@ ipcMain.handle('choose-save-path', async (_e, { name, title } = {}) => {
   saveConfig().catch(() => {});
   return { path: fp, name: path.basename(fp, DECK_EXT), label: placeLabel(path.dirname(fp)) };
 });
+/* pasting pictures: a picture copied from anywhere, or a picture or video file copied in Finder / Explorer */
+ipcMain.handle('clipboard-media', async () => {
+  const out = [];
+  let items = [];
+  try { items = await clipboard.read(); } catch (_) { items = []; }
+  // files copied in Finder or Explorer come as file addresses
+  const paths = [];
+  for (const it of items) {
+    for (const t of it.types || []) {
+      if (!/uri-list|file-url|FileName/i.test(t)) continue;
+      try {
+        const blob = await it.getType(t);
+        const text = /FileNameW/i.test(t) ? Buffer.from(await blob.arrayBuffer()).toString('ucs2') : await blob.text();
+        for (const line of text.split(/[\r\n\0]+/)) {
+          const v = line.trim();
+          if (/^file:\/\//i.test(v)) { try { paths.push(fileURLToPath(v)); } catch (_) { /* not a file */ } }
+          else if (/^([a-z]:\\|\/)/i.test(v)) paths.push(v);
+        }
+      } catch (_) { /* that kind isn't readable */ }
+    }
+  }
+  for (const p of [...new Set(paths)]) {
+    const ext = path.extname(p).slice(1).toLowerCase().replace('jpeg', 'jpg').replace('m4v', 'mp4');
+    if (!EXT_MIME[ext] || !/^(image|video)\//.test(EXT_MIME[ext])) continue;
+    try { out.push({ name: path.basename(p), mime: EXT_MIME[ext], data: new Uint8Array(await fs.readFile(p)) }); } catch (_) { /* unreadable */ }
+  }
+  // a picture copied from a website, a screenshot, another app
+  if (!out.length) {
+    for (const it of items) {
+      const t = (it.types || []).find((x) => /^image\/(png|jpeg|gif|webp|bmp)$/i.test(x));
+      if (!t) continue;
+      try {
+        const blob = await it.getType(t);
+        const ext = t.split('/')[1].replace('jpeg', 'jpg');
+        out.push({ name: 'Pasted picture.' + ext, mime: t, data: new Uint8Array(await blob.arrayBuffer()) });
+        break;
+      } catch (_) { /* not readable */ }
+    }
+  }
+  return out;
+});
 ipcMain.handle('open-file', async (_e, { filters } = {}) => {
   const res = await dialog.showOpenDialog(win, { properties: ['openFile'], ...(Array.isArray(filters) && filters.length ? { filters } : {}) });
   if (res.canceled || !res.filePaths.length) return null;
@@ -386,6 +427,61 @@ ipcMain.handle('deck-get', (_e, id) => deckOut(String(id)));
 ipcMain.handle('deck-push', (_e, { id, json, media }) => { const d = putDeck(String(id), json, media); return { ver: d.ver }; });
 ipcMain.handle('deck-has', (_e, id) => { const d = decks.get(String(id)); return d ? [...d.media.keys()] : []; });
 
+/* ---------- Finder shows each presentation's first slide as its icon (Mac) ----------
+   A picture of the first slide (with the app's icon in the corner) is set as the file's own icon, on the
+   app's copy and the copy in the person's folder. Saving replaces the file, so it's set again after each
+   save, once the new thumbnail is ready. Files on other computers show the Oholio Slides document icon. */
+const ICON_JXA = `ObjC.import('AppKit');
+function run(argv) {
+  var img = $.NSImage.alloc.initWithContentsOfFile(argv[0]);
+  if (!img || img.isNil()) return 'no image';
+  var ws = $.NSWorkspace.sharedWorkspace, ok = 0;
+  for (var i = 1; i < argv.length; i++) { if (ws.setIconForFileOptions(img, argv[i], 0)) ok++; }
+  return String(ok);
+}`;
+const fileIconPath = (id) => path.join(LIB.data(), 'icons', String(id).replace(/[^a-z0-9-]/gi, '') + '.png');
+let iconBadge = null;
+async function setFileIcons(id) {
+  if (!isMac && !process.env.OHOLIO_SLIDES_ICON_TEST) return false;
+  const e = libIndex?.decks.find((d) => d.id === id);
+  if (!e) return false;
+  const files = [];
+  for (const p of [e.path, e.link].filter(Boolean)) if ((await fileState(p)) === 'here') files.push(p);
+  if (!files.length) return false;
+  let thumb;
+  try { thumb = await fs.readFile(LIB.thumb(id)); } catch (_) { return false; }
+  if (!iconBadge) iconBadge = 'data:image/png;base64,' + (await fs.readFile(path.join(SRC, 'brand', 'app-icon-128.png'))).toString('base64');
+  await ensureRenderWin();
+  const url = await renderWin.webContents.executeJavaScript(`window.iconJob(${JSON.stringify({ src: 'data:image/jpeg;base64,' + thumb.toString('base64'), badge: iconBadge, size: 512 })})`);
+  if (!/^data:image\/png;base64,/.test(String(url))) return false;
+  const png = fileIconPath(id);
+  await fs.mkdir(path.dirname(png), { recursive: true });
+  await fs.writeFile(png, Buffer.from(String(url).split(',')[1], 'base64'));
+  if (isMac) await new Promise((res) => execFile('/usr/bin/osascript', ['-l', 'JavaScript', '-e', ICON_JXA, png, ...files], { timeout: 20000 }, () => res()));
+  e.iconAt = Date.now();
+  return true;
+}
+const iconQueue = new Set();
+let iconRunning = false;
+async function queueFileIcons(...ids) {
+  for (const id of ids) if (id) iconQueue.add(id);
+  if (iconRunning) return;
+  iconRunning = true;
+  try {
+    while (iconQueue.size) {
+      const id = iconQueue.values().next().value;
+      iconQueue.delete(id);
+      try { if (await setFileIcons(id)) await libQueue(async () => { await libWrite(); }); } catch (err) { console.warn('File icon:', err.message || err); }
+    }
+  } finally { iconRunning = false; }
+}
+// after an update, or after the folder moves: give every presentation without a fresh icon one
+async function iconPass() {
+  await libQueue(async () => { await libLoad(); });
+  const due = libIndex.decks.filter((e) => !e.iconAt || e.iconAt < (e.updated || 0)).map((e) => e.id);
+  if (due.length) queueFileIcons(...due);
+}
+
 const thumbTimers = new Map();
 function scheduleThumb(id, delay = 1200) {
   clearTimeout(thumbTimers.get(id));
@@ -398,6 +494,7 @@ function scheduleThumb(id, delay = 1200) {
       await fs.writeFile(LIB.thumb(id), buf);
       await libQueue(async () => { await libLoad(); const e = findEntry(id); if (e) { e.thumbAt = Date.now(); await libWrite(); } });
       win?.webContents.send('thumb-updated', { id, url: pathToFileURL(LIB.thumb(id)).href + '?v=' + Date.now() });
+      queueFileIcons(id);
     } catch (err) { console.warn('Thumbnail:', err.message || err); }
   }, delay));
 }
@@ -455,7 +552,7 @@ ipcMain.handle('lib', (_e, req = {}) => libQueue(async () => {
       const { json, media } = await readDeckFile(from);
       decks.set(e.id, { json, media, ver: 1, size: deckMeta(json) });
       // keep the two copies the same
-      if (from !== e.path) { try { await writeDeckFile(e.path, decks.get(e.id)); } catch (_) { /* written on the next save */ } }
+      if (from !== e.path) { try { await writeDeckFile(e.path, decks.get(e.id)); scheduleThumb(e.id, 1500); } catch (_) { /* written on the next save */ } }
       trimDecks([e.id, presenting?.deckId].filter(Boolean));
       e.opened = now;
       await libWrite();
@@ -502,6 +599,7 @@ ipcMain.handle('lib', (_e, req = {}) => libQueue(async () => {
       libIndex.decks.push(d);
       try { await fs.copyFile(LIB.thumb(e.id), LIB.thumb(d.id)); } catch (_) { /* no thumbnail */ }
       await libWrite();
+      queueFileIcons(d.id);
       return entryOut(d);
     }
     case 'saveTemplate': {
@@ -562,6 +660,7 @@ ipcMain.handle('lib', (_e, req = {}) => libQueue(async () => {
       const linkError = await writeLink(e, d);
       if (linkError) { delete e.link; throw new Error(linkError.replace(/ It’s still saved in Oholio Slides\.$/, '')); }
       await libWrite();
+      queueFileIcons(e.id);
       return entryOut(e);
     }
     case 'revealLink': { const e = findEntry(req.id); if (e?.link) shell.showItemInFolder(e.link); return true; }
@@ -641,6 +740,8 @@ async function moveLibrary(newRoot) {
     loadConfig().root = newRoot;
     await saveConfig();
     await libWrite();
+    for (const e of libIndex.decks) e.iconAt = 0;
+    setTimeout(() => iconPass().catch(() => {}), 3000);
     try { await fs.rmdir(path.join(oldRoot, 'Templates')); } catch (_) { /* not empty or not there */ }
     try { await fs.rmdir(oldRoot); } catch (_) { /* other files are still there; they stay */ }
     return { ok: true, moved };
@@ -720,6 +821,13 @@ ipcMain.handle('uploads', (_e, req = {}) => libQueue(async () => {
       if (!it) return true;
       try { await shell.trashItem(path.join(UP.dir(), it.file)); } catch (_) { /* already gone */ }
       upIndex.items = upIndex.items.filter((x) => x.id !== it.id);
+      await upWrite();
+      return true;
+    }
+    case 'removeMany': {
+      const ids = new Set((req.ids || []).map(String));
+      for (const it of upIndex.items.filter((x) => ids.has(x.id))) { try { await shell.trashItem(path.join(UP.dir(), it.file)); } catch (_) { /* already gone */ } }
+      upIndex.items = upIndex.items.filter((x) => !ids.has(x.id));
       await upWrite();
       return true;
     }
@@ -1504,6 +1612,8 @@ app.whenReady().then(() => {
   const argFile = process.argv.slice(1).find((a) => /\.(oslides|pptx)$/i.test(a));
   if (argFile) handleOpen(argFile);
   if (loadConfig().remoteOn) remoteStart().catch(() => {});
+  // presentations saved by older versions get their Finder previews
+  setTimeout(() => iconPass().catch(() => {}), 8000);
   screen.on('display-added', () => win?.webContents.send('displays-changed'));
   screen.on('display-removed', () => win?.webContents.send('displays-changed'));
   // clicking the Dock icon after closing the window opens it again (the hidden drawing windows don't count)

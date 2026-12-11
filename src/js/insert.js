@@ -307,44 +307,125 @@ const Uploads = {
       if (this.items) { this.items = [it, ...this.items.filter((x) => x.id !== it.id)]; this.draw(); }
     } catch (err) { console.warn('Uploads:', err); }
   },
+  q: '', sel: new Set(),
+  // laid out like Photos: a search box at the top, every upload underneath (they're shared by all presentations)
   async open(anchor) {
     const box = el('div', { class: 'uploads-pop' });
     this.box = box;
-    box.append(el('div', { class: 'pop-head' }, el('b', {}, 'Uploads'), el('span', { class: 'flex1' }),
-      el('button', { class: 'icon-btn sm', title: 'Show the folder', onclick: () => Native?.uploads({ op: 'reveal' }) }, icon('folder', 16)),
-      el('button', { class: 'btn btn-primary btn-small', onclick: () => Insert.pickFiles() }, icon('upload', 15), 'Upload')),
-      el('div', { class: 'uploads-grid', id: 'uploadsGrid' }, el('p', { class: 'help' }, 'Loading…')),
-      el('p', { class: 'help' }, 'Every picture and video you upload stays here for all your presentations. You can also drag files onto a slide.'));
-    openPopover(anchor, box, { cls: 'pop-insert pop-uploads', width: 380, placement: 'below-center' });
+    this.sel = new Set();
+    const input = el('input', { type: 'search', class: 'font-search', placeholder: 'Search your uploads', value: this.q, spellcheck: 'false' });
+    input.addEventListener('keydown', (k) => k.stopPropagation());
+    input.addEventListener('input', () => { this.q = input.value; this.draw(); });
+    box.append(
+      el('div', { class: 'font-search-wrap', html: icon('search', 15) }, input),
+      el('div', { class: 'photo-grid uploads-grid', id: 'uploadsGrid' }, el('p', { class: 'help wide' }, 'Loading…')),
+      el('div', { class: 'photo-foot', id: 'uploadsFoot' }));
+    openPopover(anchor, box, { cls: 'pop-insert pop-photos pop-uploads', width: 440, placement: 'below-center' });
+    setTimeout(() => input.focus(), 30);
     try { this.items = (await Native.uploads({ op: 'list' })).items; } catch (err) { this.items = []; }
     this.draw();
+  },
+  shown() {
+    const q = this.q.trim().toLowerCase();
+    return (this.items || []).filter((it) => !q || (it.name || '').toLowerCase().includes(q) || (it.mime || '').toLowerCase().includes(q));
   },
   draw() {
     const g = this.box && this.box.isConnected ? $('#uploadsGrid', this.box) : null;
     if (!g) return;
     g.innerHTML = '';
-    if (!this.items?.length) { g.append(el('div', { class: 'uploads-empty' }, icon('cloudUp', 28, 1.5), el('b', {}, 'Nothing uploaded yet'), el('span', {}, 'Click Upload to add pictures or videos from your computer.'))); return; }
-    for (const it of this.items) {
-      const video = /^video\//.test(it.mime);
-      const pic = video ? el('video', { src: it.url + '#t=0.1', muted: true, preload: 'metadata' }) : el('img', { src: it.url, alt: '', loading: 'lazy', draggable: 'false' });
-      const del = el('button', { class: 'tile-x', title: 'Remove from Uploads', html: icon('close', 13, 2.2) });
-      del.onclick = async (ev) => {
-        ev.stopPropagation();
-        if (!(await confirmBox('Remove this upload?', 'It goes to the Trash. Slides already using it keep it.', 'Remove', true))) return;
-        await Native.uploads({ op: 'remove', id: it.id });
-        this.items = this.items.filter((x) => x.id !== it.id); this.draw();
-      };
-      const b = el('button', { class: 'media-tile', title: it.name }, pic, video ? el('span', { class: 'media-badge', html: icon('play', 12) }) : null, del);
-      b.onclick = async () => {
-        try {
-          const r = await Native.uploads({ op: 'read', id: it.id });
-          const id = await Media.add(r.data, r.mime || it.mime);
-          closePopover();
-          Insert.placeMedia(id);
-        } catch (err) { toast(err.message || String(err), 'error'); }
-      };
-      g.append(b);
+    g.classList.toggle('selecting', this.sel.size > 0);
+    const list = this.shown();
+    if (!this.items?.length) g.append(el('div', { class: 'uploads-empty wide' }, icon('cloudUp', 28, 1.5), el('b', {}, 'Nothing uploaded yet'), el('span', {}, 'Click Upload to add pictures or videos. Everything you upload shows here in every presentation.')));
+    else if (!list.length) g.append(el('p', { class: 'help wide' }, `No uploads match “${this.q}”.`));
+    else {
+      const cols = [el('div', { class: 'photo-col' }), el('div', { class: 'photo-col' })];
+      const hgt = [0, 0];
+      for (const it of list) {
+        const video = /^video\//.test(it.mime);
+        const ratio = it.w && it.h ? it.h / it.w : video ? 9 / 16 : 0.75;
+        const k = hgt[0] <= hgt[1] ? 0 : 1;
+        hgt[k] += ratio;
+        const pic = video ? el('video', { src: it.url + '#t=0.1', muted: true, preload: 'metadata' }) : el('img', { src: it.url, alt: '', loading: 'lazy', draggable: 'false' });
+        const on = this.sel.has(it.id);
+        const card = el('div', { class: 'photo-card upload-card' + (on ? ' selected' : ''), role: 'button', tabindex: '0', title: it.name, style: { aspectRatio: it.w && it.h ? `${it.w} / ${it.h}` : video ? '16 / 9' : '4 / 3' } }, pic);
+        if (!it.w && !video) pic.onload = () => { if (pic.naturalWidth) card.style.aspectRatio = `${pic.naturalWidth} / ${pic.naturalHeight}`; };
+        if (video) card.append(el('span', { class: 'media-badge', html: icon('play', 12) }));
+        const check = el('button', { class: 'card-check' + (on ? ' on' : ''), role: 'checkbox', 'aria-checked': on ? 'true' : 'false', title: on ? 'Unselect' : 'Select', html: icon('check', 13, 2.8) });
+        check.onclick = (ev) => { ev.stopPropagation(); this.toggle(it.id); };
+        const del = el('button', { class: 'tile-x', title: 'Delete this upload', html: icon('close', 13, 2.2) });
+        del.onclick = (ev) => { ev.stopPropagation(); this.remove([it.id]); };
+        card.append(check, del, el('span', { class: 'photo-by' }, it.name));
+        card.onclick = () => { if (this.sel.size) this.toggle(it.id); else this.place(it, card); };
+        cols[k].append(card);
+      }
+      g.append(...cols);
     }
+    this.drawFoot();
+  },
+  drawFoot() {
+    const f = this.box && $('#uploadsFoot', this.box);
+    if (!f) return;
+    f.innerHTML = '';
+    const n = this.sel.size;
+    if (n) {
+      f.classList.add('sel-foot');
+      f.append(el('b', {}, `${n} selected`),
+        el('button', { class: 'btn-link', onclick: () => { for (const it of this.shown()) this.sel.add(it.id); this.draw(); } }, 'Select all'),
+        el('span', { class: 'flex1' }),
+        el('button', { class: 'btn btn-small', onclick: () => { this.sel.clear(); this.draw(); } }, 'Cancel'),
+        el('button', { class: 'btn btn-small btn-danger', onclick: () => this.remove([...this.sel]) }, icon('trash', 14), 'Delete'));
+      return;
+    }
+    f.classList.remove('sel-foot');
+    const count = this.items?.length || 0;
+    f.append(el('span', {}, count ? `${count} upload${count === 1 ? '' : 's'}` : ''),
+      el('span', { class: 'flex1' }),
+      el('button', { class: 'btn-link', onclick: () => Native?.uploads({ op: 'reveal' }) }, 'Show the folder'),
+      el('button', { class: 'btn btn-primary btn-small', onclick: () => this.uploadOnly() }, icon('upload', 14), 'Upload'));
+  },
+  toggle(id) { if (this.sel.has(id)) this.sel.delete(id); else this.sel.add(id); this.draw(); },
+  // adds files to Uploads without putting them on the slide
+  uploadOnly() {
+    Insert.input('image/*,video/*', true, async (files) => {
+      let n = 0;
+      for (const f of files) {
+        const name = f.name || '';
+        if (/\.(heic|heif)$/i.test(name)) { toast('HEIC photos from iPhones aren’t supported yet. Export them as JPG first.', 'error', 5000); continue; }
+        const mime = f.type || mimeFromName(name);
+        if (!/^(image|video)\//.test(mime)) { toast(`“${name}” isn’t a picture or video Oholio Slides can use.`, 'error'); continue; }
+        const bytes = await fileToBytes(f);
+        let w = 0, h = 0;
+        if (mime.startsWith('image/')) { try { const bmp = await createImageBitmap(new Blob([bytes], { type: mime })); w = bmp.width; h = bmp.height; bmp.close?.(); } catch (_) { /* size unknown */ } }
+        try {
+          const it = await Native.uploads({ op: 'add', data: bytes, name: name || 'Upload', mime, w, h });
+          this.items = [it, ...(this.items || []).filter((x) => x.id !== it.id)];
+          n++;
+        } catch (err) { toast(err.message || String(err), 'error'); }
+      }
+      this.draw();
+      if (n) toast(`Added ${n} to Uploads. Click one to put it on the slide.`, 'ok', 3000);
+    });
+  },
+  // no question asked: they go to the Trash, and slides already using them keep their own copy
+  async remove(ids) {
+    if (!ids.length) return;
+    try { await Native.uploads({ op: 'removeMany', ids }); } catch (err) { toast(err.message || String(err), 'error'); return; }
+    this.items = this.items.filter((x) => !ids.includes(x.id));
+    for (const id of ids) this.sel.delete(id);
+    this.draw();
+    toast(`Deleted ${ids.length} upload${ids.length === 1 ? '' : 's'}. ${ids.length === 1 ? 'It’s' : 'They’re'} in the Trash, and slides using ${ids.length === 1 ? 'it' : 'them'} keep ${ids.length === 1 ? 'it' : 'them'}.`, 'ok', 3500);
+  },
+  async place(it, card) {
+    if (this.placing) return;
+    this.placing = true;
+    card?.classList.add('loading');
+    try {
+      const r = await Native.uploads({ op: 'read', id: it.id });
+      const id = await Media.add(r.data, r.mime || it.mime);
+      closePopover();
+      Insert.placeMedia(id, null, { name: it.name });
+    } catch (err) { toast(err.message || String(err), 'error'); }
+    finally { this.placing = false; card?.classList.remove('loading'); }
   },
 };
 

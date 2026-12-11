@@ -1179,6 +1179,14 @@ const Editor = {
     this.clipboard = { els: deepClone(els), anims: deepClone((s.anims || []).filter((a) => this.sel.includes(a.el))) };
     try { navigator.clipboard?.writeText(els.map((e) => htmlToText(e.html || '')).filter(Boolean).join('\n')).catch(() => {}); } catch (_) { /* no clipboard */ }
   },
+  /* ⌘V: a picture on the clipboard (a screenshot, a picture copied from a website, a file copied in Finder)
+     goes on the slide and into Uploads; otherwise things copied in Oholio Slides are pasted */
+  async pasteAny() {
+    let items = [];
+    try { items = (await Native?.clipboardMedia?.()) || []; } catch (_) { items = []; }
+    if (items.length) { Insert.files(items.map((m) => new File([m.data], m.name, { type: m.mime }))); return; }
+    if (this.clipboard) this.paste();
+  },
   paste(offset = 30) {
     if (!this.clipboard) return;
     const s = this.slide();
@@ -1293,7 +1301,7 @@ const Editor = {
       if (key === 'y') { ev.preventDefault(); this.redo(); return true; }
       if (key === 'c') { if (this.sel.length) { ev.preventDefault(); this.copy(); return true; } return false; }
       if (key === 'x') { if (this.sel.length) { ev.preventDefault(); this.copy(); this.deleteSel(); return true; } return false; }
-      if (key === 'v') { if (this.clipboard) { ev.preventDefault(); this.paste(); return true; } return false; }
+      if (key === 'v') { ev.preventDefault(); this.pasteAny(); return true; }
       if (key === 'd') { ev.preventDefault(); if (this.sel.length) this.duplicateSel(); else this.duplicateSlide(); return true; }
       if (key === 'a') { ev.preventDefault(); this.select(this.slide().els.filter((x) => !x.locked).map((x) => x.id)); return true; }
       if (key === 's') { ev.preventDefault(); this.save(true); return true; }

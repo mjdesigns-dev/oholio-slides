@@ -784,3 +784,19 @@ body.no-cursor .show-controls.on, body.no-cursor .show-controls.on * { cursor: d
 
 /* messages sit above the selection bar */
 body:has(#selBar) .toasts { bottom: 92px; }
+
+/* Uploads, laid out like Photos */
+.uploads-pop { display: flex; flex-direction: column; gap: 10px; }
+.uploads-grid { display: flex; }
+.upload-card { position: relative; cursor: pointer; }
+.upload-card img, .upload-card video { width: 100%; height: 100%; object-fit: cover; display: block; }
+.upload-card .card-check { top: 7px; left: 7px; width: 22px; height: 22px; border-radius: 7px; }
+.upload-card:hover .card-check, .uploads-grid.selecting .card-check, .upload-card .card-check.on { opacity: 1; }
+.upload-card .tile-x { top: 7px; right: 7px; }
+.upload-card:hover .tile-x { opacity: 1; }
+.uploads-grid.selecting .tile-x { display: none; }
+.upload-card.selected { box-shadow: 0 0 0 2.5px var(--primary); }
+.upload-card .media-badge { position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%); }
+.upload-card.loading { opacity: 0.55; }
+.uploads-empty.wide { flex-basis: 100%; }
+.photo-foot.sel-foot { gap: 8px; }
