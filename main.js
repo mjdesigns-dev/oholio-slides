@@ -241,6 +241,9 @@ function storeRoot() {
 }
 const LIB = {
   dir: () => storeRoot(),
+  // templates are presentations too, kept in their own folder
+  tdir: () => path.join(storeRoot(), 'Templates'),
+  dirFor: (template) => (template ? LIB.tdir() : LIB.dir()),
   data: () => path.join(storeRoot(), 'App Data'),
   index: () => path.join(LIB.data(), 'index.json'),
   thumb: (id) => path.join(LIB.data(), 'thumbs', String(id).replace(/[^a-z0-9-]/gi, '') + '.jpg'),
@@ -372,12 +375,13 @@ ipcMain.handle('lib', (_e, req = {}) => libQueue(async () => {
       return { decks: out, dir: LIB.dir(), label: placeLabel(LIB.dir()) };
     }
     case 'create': {
-      await fs.mkdir(LIB.dir(), { recursive: true });
+      const dir = LIB.dirFor(!!req.template);
+      await fs.mkdir(dir, { recursive: true });
       const id = crypto.randomUUID();
-      const p = await uniquePath(LIB.dir(), safeFile(req.name));
+      const p = await uniquePath(dir, safeFile(req.name));
       const d = putDeck(id, req.json, req.media, true);
       await writeDeckFile(p, d);
-      const e = { id, name: String(req.name || 'Untitled presentation').slice(0, 200), path: p, created: now, updated: now, opened: now, owned: true, ...d.size };
+      const e = { id, name: String(req.name || 'Untitled presentation').slice(0, 200), path: p, created: now, updated: now, opened: now, owned: true, ...(req.template ? { template: true } : {}), ...d.size };
       libIndex.decks.push(e);
       await libWrite();
       scheduleThumb(id, 300);
@@ -436,17 +440,39 @@ ipcMain.handle('lib', (_e, req = {}) => libQueue(async () => {
       return entryOut(e);
     }
     case 'duplicate': {
+      // also how a template becomes a new presentation ("Use"): pass template: false
       const e = findEntry(req.id); if (!e) return null;
-      await fs.mkdir(LIB.dir(), { recursive: true });
+      const template = 'template' in req ? !!req.template : !!e.template;
+      const dir = LIB.dirFor(template);
+      await fs.mkdir(dir, { recursive: true });
       const name = req.name || e.name + ' copy';
-      const p = await uniquePath(LIB.dir(), safeFile(name));
+      const p = await uniquePath(dir, safeFile(name));
       await ensureLocal(e.path);
       await fs.copyFile(e.path, p);
-      const d = { ...e, id: crypto.randomUUID(), name, path: p, created: now, updated: now, opened: 0, owned: true };
+      const d = { ...e, id: crypto.randomUUID(), name, path: p, created: now, updated: now, opened: template ? 0 : now, owned: true };
+      if (template) d.template = true; else delete d.template;
       libIndex.decks.push(d);
       try { await fs.copyFile(LIB.thumb(e.id), LIB.thumb(d.id)); } catch (_) { /* no thumbnail */ }
       await libWrite();
       return entryOut(d);
+    }
+    case 'saveTemplate': {
+      // the presentation open in the editor, as it is now, saved as a new template
+      const src = decks.get(String(req.id));
+      if (!src) throw new Error('Open the presentation first.');
+      await fs.mkdir(LIB.tdir(), { recursive: true });
+      const id = crypto.randomUUID();
+      const name = String(req.name || 'Untitled template').slice(0, 200);
+      const p = await uniquePath(LIB.tdir(), safeFile(name));
+      const d = { json: src.json, media: new Map(src.media), ver: 1, size: deckMeta(src.json) };
+      await writeDeckFile(p, d);
+      decks.set(id, d);
+      const e = { id, name, path: p, created: now, updated: now, opened: 0, owned: true, template: true, ...d.size };
+      libIndex.decks.push(e);
+      try { await fs.mkdir(path.dirname(LIB.thumb(id)), { recursive: true }); await fs.copyFile(LIB.thumb(String(req.id)), LIB.thumb(id)); e.thumbAt = now; } catch (_) { /* no thumbnail yet */ }
+      await libWrite();
+      scheduleThumb(id, 400);
+      return entryOut(e);
     }
     case 'delete': {
       const e = findEntry(req.id); if (!e) return true;
@@ -527,7 +553,11 @@ async function moveLibrary(newRoot) {
       const st = await fileState(e.path);
       if (st === 'missing') continue;
       if (st === 'cloud') await ensureLocal(e.path);
-      const target = await uniquePath(newRoot, path.basename(e.path, DECK_EXT));
+      // keep the folder it was in (Templates stays Templates)
+      const sub = path.relative(oldRoot, path.dirname(e.path));
+      const dest = sub && !sub.startsWith('..') ? path.join(newRoot, sub) : newRoot;
+      await fs.mkdir(dest, { recursive: true });
+      const target = await uniquePath(dest, path.basename(e.path, DECK_EXT));
       await moveAny(e.path, target);
       e.path = target; moved++;
     }
@@ -541,6 +571,7 @@ async function moveLibrary(newRoot) {
     loadConfig().root = newRoot;
     await saveConfig();
     await libWrite();
+    try { await fs.rmdir(path.join(oldRoot, 'Templates')); } catch (_) { /* not empty or not there */ }
     try { await fs.rmdir(oldRoot); } catch (_) { /* other files are still there; they stay */ }
     return { ok: true, moved };
   });
@@ -984,7 +1015,10 @@ function noteFail(ip) {
   const f = remote.fails.get(ip);
   if (!f || Date.now() - f.t > 60000) remote.fails.set(ip, { n: 1, t: Date.now() }); else f.n++;
 }
-function sendClientCount() { win?.webContents.send('remote-clients', remote.clients.size); }
+function sendClientCount() {
+  win?.webContents.send('remote-clients', remote.clients.size);
+  if (audienceWin && !audienceWin.isDestroyed()) audienceWin.webContents.send('remote-clients', remote.clients.size);
+}
 /* what phones see: the show when presenting, otherwise the presentation open in the editor */
 function remoteStateNow() {
   if (presenting) {

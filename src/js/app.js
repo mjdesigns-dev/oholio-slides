@@ -17,9 +17,12 @@ const App = {
     return true;
   },
   async goHome(view) {
+    // leaving a template goes back to Templates
+    if (!view && this.screen === 'editor' && Editor.entry?.template) view = 'templates';
     if (!(await this.leaveEditor())) return;
     this.show('home');
     if (view) Home.view = view;
+    else if (Home.view === 'templates') Home.view = 'dashboard';
     await Home.refresh();
   },
   async newDeck(size = {}) {
@@ -58,6 +61,17 @@ const App = {
       if (this.screen !== 'home') this.goHome();
       return false;
     }
+  },
+  /* a template's Use button: a new presentation made from it (the template itself stays as it is) */
+  async useTemplate(t) {
+    if (!t || !Native) return;
+    if (t.missing) { toast('That template’s file can’t be found. It may have been moved or deleted.', 'error', 5000); return; }
+    try {
+      if (Editor.entry?.id === t.id) await Editor.flush();
+      if (!(await this.leaveEditor())) return;
+      const d = await Native.lib({ op: 'duplicate', id: t.id, template: false, name: t.name });
+      await this.openDeck(d);
+    } catch (err) { toast('Couldn’t use that template: ' + (err.message || err), 'error', 6000); }
   },
   async duplicateDeck(entry) {
     if (!entry) return;
@@ -142,7 +156,7 @@ const App = {
       Native.ready();
     }
     document.addEventListener('keydown', (e) => {
-      if (this.presenterOpen) return;
+      if (this.presenterOpen) { if ($('#modalBack') && e.key === 'Escape') closeModal(); return; }
       // presenting without the presenter view: if the keyboard ends up here, the keys still run the show
       if (Player.presenting && !$('#modalBack')) {
         const k = e.key;

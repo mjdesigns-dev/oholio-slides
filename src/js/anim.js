@@ -44,7 +44,19 @@ const EFFECTS = {
   },
 };
 const KIND_NAMES = { in: 'Entrance', emph: 'Emphasis', out: 'Exit' };
-const START_NAMES = { click: 'On click', with: 'With previous', after: 'After previous' };
+const START_NAMES = { enter: 'When the slide appears', click: 'On click', with: 'With previous', after: 'After previous' };
+/* the order animations really play in: ones that start when the slide appears (with the With/After ones
+   chained to them) come first, before anything that waits for a click */
+function animSequence(slide) {
+  const segs = [];
+  let seg = null;
+  for (const a of slide.anims || []) {
+    if (!seg || a.start === 'click' || a.start === 'enter') { seg = { lead: a.start, items: [] }; segs.push(seg); }
+    seg.items.push(a);
+  }
+  const first = segs.filter((sg, i) => sg.lead === 'enter' || (i === 0 && sg.lead !== 'click'));
+  return [...first, ...segs.filter((sg) => !first.includes(sg))].flatMap((sg) => sg.items);
+}
 function opp(d) { return { left: 'right', right: 'left', top: 'bottom', bottom: 'top' }[d] || 'right'; }
 function shift(d, n) { return d === 'right' ? `translateX(${n}px)` : d === 'top' ? `translateY(${-n}px)` : d === 'bottom' ? `translateY(${n}px)` : `translateX(${-n}px)`; }
 function offSlide(d, c) {
@@ -66,7 +78,7 @@ function playEffect(node, a, ctx) {
   const dur = Math.max(1, def.dur ?? a.dur ?? 600);
   if (a.kind === 'in') layer.style.visibility = 'visible';
   if (def.special === 'type') return typewriter(node, layer, dur);
-  const c = { box: ctx.box, W: ctx.W, H: ctx.H, u: Math.max(6, Math.min(ctx.W, ctx.H) / 100) };
+  const c = { box: ctx.box, W: ctx.W, H: ctx.H, u: ctx.u ?? Math.max(6, Math.min(ctx.W, ctx.H) / 100) };
   const anim = layer.animate(def.kf(a.dir || 'left', c), { duration: dur, easing: def.ease || EASE.smooth, fill: 'both' });
   const done = anim.finished.catch(() => null).then(() => {
     if (a.kind === 'out') layer.style.visibility = 'hidden';
@@ -109,14 +121,14 @@ function typewriter(node, layer, dur) {
 function buildSteps(slide) {
   const groups = [];
   let g = null;
-  for (const a of slide.anims || []) {
+  for (const a of animSequence(slide)) {
     if (!slide.els.some((e) => e.id === a.el && !e.hidden)) continue;
     const def = effectDef(a);
     if (!def) continue;
     if (!g || a.start === 'click') { g = { auto: !groups.length && a.start !== 'click', items: [], end: 0, _ps: 0, _pe: 0 }; groups.push(g); }
     const dur = def.dur ?? a.dur ?? 600;
     let st = 0;
-    if (!g.items.length) st = 0;
+    if (!g.items.length || a.start === 'enter') st = 0;
     else if (a.start === 'with') st = g._ps;
     else if (a.start === 'after') st = g._pe;
     st += a.delay || 0;

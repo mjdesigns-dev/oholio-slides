@@ -339,7 +339,7 @@ function transitionXml(s) {
 }
 /* PowerPoint animation XML for entrance and exit effects (emphasis effects stay in Oholio Slides) */
 function timingXml(s, slideXml) {
-  const anims = (s.anims || []).filter((a) => a.kind === 'in' || a.kind === 'out');
+  const anims = animSequence(s).filter((a) => a.kind === 'in' || a.kind === 'out');
   if (!anims.length) return '';
   const spidOf = (elId) => { const m = new RegExp(`<p:cNvPr id="(\\d+)" name="oh-${elId.replace(/[^a-z0-9]/gi, '')}"`).exec(slideXml); return m ? m[1] : null; };
   let id = 3;
@@ -376,10 +376,10 @@ function timingXml(s, slideXml) {
     g.items.forEach((it, i) => {
       const a = it.a;
       let st = 0;
-      if (i > 0) st = a.start === 'with' ? prevStart : prevEnd;
+      if (i > 0 && a.start !== 'enter') st = a.start === 'with' ? prevStart : prevEnd;
       st += a.delay || 0;
       const ef = effect(a, it.spid);
-      const node = i === 0 ? (g.auto ? (a.start === 'after' ? 'afterEffect' : 'withEffect') : 'clickEffect') : a.start === 'with' ? 'withEffect' : 'afterEffect';
+      const node = i === 0 ? (g.auto ? (a.start === 'after' ? 'afterEffect' : 'withEffect') : 'clickEffect') : (a.start === 'with' || a.start === 'enter') ? 'withEffect' : 'afterEffect';
       pars.push({ st, xml: `<p:par><p:cTn id="${id++}" presetID="${ef.preset}" presetClass="${a.kind === 'in' ? 'entr' : 'exit'}" presetSubtype="${ef.sub}" fill="hold" nodeType="${node}"><p:stCondLst><p:cond delay="${st}"/></p:stCondLst><p:childTnLst>${ef.inner}</p:childTnLst></p:cTn></p:par>` });
       prevStart = st; prevEnd = Math.max(prevEnd, st + ef.dur); t = Math.max(t, prevEnd);
     });

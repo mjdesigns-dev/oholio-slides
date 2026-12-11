@@ -22,16 +22,18 @@ const Home = {
       el('button', { class: 'rail-logo', title: 'Oholio Slides', onclick: () => this.go('dashboard'), html: logoImg('rail-logo-img') }),
       this.railBtn('plus', 'New presentation', () => App.newDeck(), false, '', 'rail-new'),
       this.railBtn('grid', 'Dashboard', () => this.go('dashboard'), this.view === 'dashboard'),
-      this.railBtn('deck', 'Presentations', () => this.go('presentations'), this.view === 'presentations'),
+      this.railBtn('deck', 'Templates', () => this.go('templates'), this.view === 'templates'),
       this.railBtn('phone', 'Phone remote', () => Remote.dialog()),
       el('div', { class: 'flex1' }),
       this.railBtn(Theme.resolved() === 'dark' ? 'sun' : 'moon', 'Light and dark', () => { Theme.toggle(); this.render(); }),
       this.railBtn('settings', 'Settings', () => this.go('settings'), this.view === 'settings', Updates.found ? 'dot' : ''));
     const main = el('main', { class: 'home-main', id: 'homeMain' });
+    // on the page first, so the views can find their grids
+    root.append(el('div', { class: 'home-shell' }, rail, main));
     if (this.view === 'settings') this.settings(main);
     else if (this.view === 'presentations') this.list(main);
+    else if (this.view === 'templates') this.templatesView(main);
     else this.dashboard(main);
-    root.append(el('div', { class: 'home-shell' }, rail, main));
   },
   railBtn(ic, title, fn, on = false, badge = '', cls = '') {
     const b = el('button', { class: 'rail-btn' + (on ? ' on' : '') + (cls ? ' ' + cls : ''), title, 'aria-label': title, html: icon(ic, ic === 'plus' ? 22 : 19, ic === 'plus' ? 2.2 : undefined) });
@@ -62,10 +64,10 @@ const Home = {
     const recent = this.sorted().slice(0, 8);
     main.append(el('div', { class: 'home-row-head' },
       el('h2', { class: 'home-h2' }, 'Your presentations. ', el('span', { class: 'soft' }, 'Pick up where you left off.')),
-      this.decks.length > 8 ? el('button', { class: 'btn btn-ghost', onclick: () => this.go('presentations') }, 'See all ' + this.decks.length, el('span', { html: icon('chevRight', 15) })) : null));
+      this.presentations().length > 8 ? el('button', { class: 'btn btn-ghost', onclick: () => this.go('presentations') }, 'See all ' + this.presentations().length, el('span', { html: icon('chevRight', 15) })) : null));
     const grid = el('div', { class: 'deck-grid', id: 'deckGrid' });
     main.append(grid);
-    if (!this.decks.length) {
+    if (!this.presentations().length) {
       grid.classList.add('is-empty');
       grid.append(el('div', { class: 'home-empty' },
         el('div', { class: 'empty-art', html: logoImg('empty-logo') }),
@@ -80,16 +82,19 @@ const Home = {
     const frame = el('span', { class: 'chip-frame', style: { width: (ic ? 56 : bw) + 'px', height: (ic ? 56 : bh) + 'px' } }, el('span', { html: icon(ic || 'slides', 20) }));
     return el('button', { class: 'size-chip', onclick: fn }, el('span', { class: 'chip-box' }, frame), el('b', {}, name), el('small', {}, sub));
   },
+  // templates live in the same library, in their own folder
+  presentations() { return this.decks.filter((d) => !d.template); },
+  templates() { return this.decks.filter((d) => d.template).sort((a, b) => a.name.localeCompare(b.name)); },
   sorted() {
     const q = this.query.trim().toLowerCase();
-    let list = this.decks.filter((d) => !q || d.name.toLowerCase().includes(q));
+    let list = this.presentations().filter((d) => !q || d.name.toLowerCase().includes(q));
     if (this.sort === 'name') list.sort((a, b) => a.name.localeCompare(b.name));
     else if (this.sort === 'created') list.sort((a, b) => (b.created || 0) - (a.created || 0));
     else list.sort((a, b) => Math.max(b.updated || 0, b.opened || 0) - Math.max(a.updated || 0, a.opened || 0));
     return list;
   },
   list(main) {
-    main.append(el('div', { class: 'home-hero compact' }, el('div', {}, el('h1', { class: 'page-title' }, 'Presentations'), el('p', { class: 'hero-sub sm' }, `${this.decks.length} presentation${this.decks.length === 1 ? '' : 's'} · kept in ${App.storageLabel || 'your folder'}`)), this.searchBox()));
+    main.append(el('div', { class: 'home-hero compact' }, el('div', {}, el('h1', { class: 'page-title' }, 'Presentations'), el('p', { class: 'hero-sub sm' }, `${this.presentations().length} presentation${this.presentations().length === 1 ? '' : 's'} · kept in ${App.storageLabel || 'your folder'}`)), this.searchBox()));
     const bar = el('div', { class: 'list-bar' },
       el('button', { class: 'btn btn-primary', onclick: () => App.newDeck() }, icon('plus', 16), 'New presentation'),
       el('button', { class: 'btn', onclick: () => App.openFile() }, icon('fileOpen', 16), 'Open…'),
@@ -101,6 +106,7 @@ const Home = {
     this.drawCards();
   },
   drawCards() {
+    if (this.view === 'templates') return this.drawTemplates();
     const grid = $('#deckGrid');
     if (!grid) return;
     grid.innerHTML = '';
@@ -154,10 +160,58 @@ const Home = {
       { label: 'Delete', icon: 'trash', danger: true, onClick: async () => { if (await confirmBox('Delete presentation?', `“${d.name}” goes to the Trash. You can put it back from there.`, 'Delete', true)) { await Native.lib({ op: 'delete', id: d.id }); this.refresh(); } } },
     ], ev ? { x: ev.clientX, y: ev.clientY } : { placement: 'below-end' });
   },
+  /* ---------- templates ---------- */
+  templatesView(main) {
+    const n = this.templates().length;
+    main.append(el('div', { class: 'home-hero compact' }, el('div', {},
+      el('h1', { class: 'page-title' }, 'Templates'),
+      el('p', { class: 'hero-sub sm' }, n ? `${n} template${n === 1 ? '' : 's'}. Use one to start a new presentation from it, or Edit to change the template itself.` : 'Start new presentations from your own designs.'))));
+    main.append(el('div', { id: 'tplGrid', class: 'deck-grid tpl-grid' }));
+    this.drawTemplates();
+  },
+  drawTemplates() {
+    const grid = $('#tplGrid');
+    if (!grid) return;
+    grid.innerHTML = '';
+    const list = this.templates();
+    grid.classList.toggle('is-empty', !list.length);
+    if (!list.length) {
+      grid.append(el('div', { class: 'home-empty' },
+        el('div', { class: 'empty-art', html: logoImg('empty-logo') }),
+        el('b', {}, 'Your templates will show up here'),
+        el('span', {}, 'Open a presentation, click the ☰ menu at the top left, then Save as template.')));
+      return;
+    }
+    for (const t of list) grid.append(this.templateCard(t));
+  },
+  templateCard(t) {
+    const more = el('button', { class: 'icon-btn card-more', title: 'More', html: icon('more', 18) });
+    more.onclick = (e) => { e.stopPropagation(); this.templateMenu(t, more); };
+    const c = el('div', { class: 'deck-card tpl-card' + (t.missing ? ' missing' : ''), 'data-id': t.id },
+      el('div', { class: 'deck-thumb' }, this.thumb(t)),
+      el('div', { class: 'deck-info' }, el('div', { class: 'deck-text' }, el('b', { title: t.name }, t.name), el('small', {}, t.missing ? 'File not found' : `${t.count || 0} slide${t.count === 1 ? '' : 's'}`)), more),
+      el('div', { class: 'tpl-actions' },
+        el('button', { class: 'btn btn-primary', onclick: () => App.useTemplate(t) }, icon('plus', 15, 2), 'Use'),
+        el('button', { class: 'btn', onclick: () => App.openDeck(t) }, icon('pencil', 15), 'Edit')));
+    c.oncontextmenu = (e) => { e.preventDefault(); this.templateMenu(t, null, e); };
+    return c;
+  },
+  templateMenu(t, anchor, ev) {
+    openMenu(anchor, [
+      { label: 'Use', icon: 'plus', onClick: () => App.useTemplate(t) },
+      { label: 'Edit', icon: 'pencil', onClick: () => App.openDeck(t) },
+      { label: 'Rename', icon: 'type', onClick: async () => { const n = await promptBox('Rename template', 'Name', t.name, 'Rename'); if (n) { await Native.lib({ op: 'rename', id: t.id, name: n }); this.refresh(); } } },
+      { label: 'Duplicate', icon: 'duplicate', onClick: async () => { await Native.lib({ op: 'duplicate', id: t.id, template: true }); this.refresh(); } },
+      { label: 'Show in folder', icon: 'folder', onClick: () => Native.lib({ op: 'reveal', id: t.id }) },
+      '-',
+      t.missing ? { label: 'Remove from list', icon: 'close', onClick: async () => { await Native.lib({ op: 'forget', id: t.id }); this.refresh(); } } : null,
+      { label: 'Delete template', icon: 'trash', danger: true, onClick: async () => { if (await confirmBox('Delete template?', `“${t.name}” goes to the Trash. Presentations you made from it stay as they are.`, 'Delete', true)) { await Native.lib({ op: 'delete', id: t.id }); this.refresh(); } } },
+    ], ev ? { x: ev.clientX, y: ev.clientY } : { placement: 'below-end' });
+  },
   setThumb(id, url) {
     const d = this.decks.find((x) => x.id === id);
     if (d) d.thumbUrl = url;
-    const img = $(`#deckGrid [data-id="${CSS.escape(id)}"] .deck-pic img`);
+    const img = $(`#deckGrid [data-id="${CSS.escape(id)}"] .deck-pic img, #tplGrid [data-id="${CSS.escape(id)}"] .deck-pic img`);
     if (img) img.src = url; else if (App.screen === 'home') this.drawCards();
   },
 
@@ -183,8 +237,6 @@ const Home = {
     wrap.append(card('Phone remote', 'phone', rem));
     const upd = el('div', {});
     wrap.append(card('Updates', 'refresh', upd));
-    wrap.append(card('Keyboard while presenting', 'info', el('div', { class: 'keys' },
-      ...[['→  Space  Click', 'Next'], ['←  Backspace', 'Back'], ['B  /  W', 'Black or white screen'], ['Number then Enter', 'Go to that slide'], ['Esc', 'End the show']].map(([k, v]) => el('div', { class: 'key-row' }, el('kbd', {}, k), el('span', {}, v))))));
     if (!Native) return;
     // fill in the live parts
     const info = await Native.storage({ op: 'info', size: true }).catch(() => null);

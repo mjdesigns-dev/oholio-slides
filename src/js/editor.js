@@ -150,13 +150,14 @@ const Editor = {
       { label: 'New slide', icon: 'plus', key: MOD + '⇧N', onClick: () => this.addSlide() },
       { label: 'New slide with a layout…', icon: 'grid', onClick: () => this.layoutMenu($('#addSlide')) },
       '-',
-      { label: 'Your presentations', icon: 'home', key: MOD + '⇧H', onClick: () => App.goHome() },
-      { label: 'New presentation', icon: 'deck', key: MOD + 'N', onClick: () => App.newDeck() },
+      { label: this.entry?.template ? 'Your templates' : 'Your presentations', icon: 'home', key: MOD + '⇧H', onClick: () => App.goHome() },
+      { label: 'New presentation', icon: 'slides', key: MOD + 'N', onClick: () => App.newDeck() },
       { label: 'Open…', icon: 'fileOpen', key: MOD + 'O', onClick: () => App.openFile() },
       { label: 'Save', icon: 'cloudUp', key: MOD + 'S', onClick: () => this.save(true) },
       { label: this.autosave ? 'Turn auto-save off' : 'Turn auto-save on', icon: 'refresh', onClick: () => this.setAutosave(!this.autosave) },
       '-',
-      { label: 'Duplicate presentation', icon: 'duplicate', onClick: () => App.duplicateDeck(this.entry) },
+      { label: this.entry?.template ? 'Save as a new template…' : 'Save as template…', icon: 'deck', onClick: () => this.saveAsTemplate() },
+      { label: this.entry?.template ? 'Duplicate template' : 'Duplicate presentation', icon: 'duplicate', onClick: () => App.duplicateDeck(this.entry) },
       { label: 'Slide size…', icon: 'custom', onClick: () => this.slideSizeDialog() },
       { label: 'Show in folder', icon: 'folder', onClick: () => Native?.lib({ op: 'reveal', id: this.entry.id }) },
       '-',
@@ -197,6 +198,22 @@ const Editor = {
         onClose: () => { if (!done) resolve(false); },
       });
     });
+  },
+  /* keep this design to start new presentations from: it shows under Templates on the dashboard */
+  async saveAsTemplate() {
+    if (!this.doc || !this.entry || !Native) return;
+    const base = ($('#docName').value || '').trim() || 'Untitled';
+    const name = await promptBox('Save as template', 'Template name', this.entry.template ? base + ' copy' : base, 'Save template');
+    if (!name) return;
+    try {
+      this.endEdit();
+      // hand the app the presentation as it is right now (without saving the file if auto-save is off)
+      const media = Media.unsent(this.doc);
+      await Native.deckPush({ id: this.entry.id, json: JSON.stringify(this.doc), media });
+      media.forEach((m) => Media.sent.add(m.id));
+      const t = await Native.lib({ op: 'saveTemplate', id: this.entry.id, name });
+      toast(`Saved “${t.name}” as a template. It’s under Templates on the dashboard.`, 'ok', 4500);
+    } catch (err) { toast('Couldn’t save the template: ' + (err.message || err), 'error', 6000); }
   },
   discard() { this.dirty = false; this.savePending = false; this.scheduleSave.cancel(); },
   /* the app's copy for presenting and exporting, without writing the file when auto-save is off */
@@ -917,7 +934,7 @@ const Editor = {
     const st = state || (this.saving ? 'saving' : this.dirty ? 'dirty' : 'saved');
     const where = this.entry?.cloud || /iCloud/.test(App.storageLabel || '') ? 'iCloud' : 'your computer';
     const word = st === 'saving' ? 'Saving…' : st === 'error' ? 'Not saved' : st === 'dirty' ? (this.autosave ? 'Edited' : `Not saved · ${MOD}S to save`) : 'Saved';
-    b.innerHTML = `${icon(st === 'saved' ? 'cloudOk' : st === 'error' ? 'warn' : 'cloudUp', 13)}<span>${word} · ${n} slide${n === 1 ? '' : 's'}</span>`;
+    b.innerHTML = `${icon(st === 'saved' ? 'cloudOk' : st === 'error' ? 'warn' : 'cloudUp', 13)}<span>${this.entry?.template ? 'Template · ' : ''}${word} · ${n} slide${n === 1 ? '' : 's'}</span>`;
     b.title = st === 'saved' ? `Saved to ${where}` : st === 'error' ? 'Couldn’t save. Click to try again.' : this.autosave ? 'Saving automatically' : 'Click to save';
     b.dataset.state = st;
     b.classList.toggle('unsaved', st === 'dirty' && !this.autosave);

@@ -145,6 +145,7 @@ class Show {
       b('chevLeft', 'Back (←)', () => this.prev()), b('chevRight', 'Next (→)', () => this.next()),
       el('span', { class: 'sc-sep' }), this.blackBtn, this.whiteBtn,
       el('span', { class: 'sc-count' }),
+      el('span', { class: 'sc-sep' }), b('phone', 'Connect your phone', () => Remote.dialog({ autoStart: true })),
       el('span', { class: 'sc-sep' }), b('close', 'End the show (Esc)', () => this.end(), 'sc-end'));
     bar.addEventListener('click', (e) => e.stopPropagation());
     bar.addEventListener('contextmenu', (e) => e.stopPropagation());
@@ -193,6 +194,7 @@ class Show {
   bind() {
     let typed = '';
     document.addEventListener('keydown', (e) => {
+      if ($('#modalBack')) { if (e.key === 'Escape') closeModal(); return; } // the phone remote dialog is open over the show
       const k = e.key;
       if (/^\d$/.test(k)) { typed += k; return; }
       if (k === 'Enter' && typed) { this.goto(clamp(parseInt(typed, 10) - 1, 0, this.doc.slides.length - 1)); typed = ''; return; }
@@ -298,7 +300,7 @@ const Player = {
     $('#pvNext2').onclick = () => cmd({ a: 'next' });
     $('#pvBlack').onclick = () => cmd({ a: 'black' });
     $('#pvEnd').onclick = () => this.end();
-    $('#pvRemote').onclick = () => Remote.dialog();
+    $('#pvRemote').onclick = () => Remote.dialog({ autoStart: true });
     $('#pvPause').onclick = () => { if (this.pausedAt) { this.timerPaused += Date.now() - this.pausedAt; this.pausedAt = 0; $('#pvPause').innerHTML = icon('pause', 16); } else { this.pausedAt = Date.now(); $('#pvPause').innerHTML = icon('play', 14); } };
     $('#pvReset').onclick = () => { this.timerStart = Date.now(); this.timerPaused = 0; this.pausedAt = this.pausedAt ? Date.now() : 0; };
     let ns = store.get('notesSize', 22);
@@ -317,7 +319,7 @@ const Player = {
     this.tick = setInterval(() => this.updateClock(), 500);
     this.updateClock();
     this.keyHandler = (e) => {
-      if (!App.presenterOpen) return;
+      if (!App.presenterOpen || $('#modalBack')) return;
       const k = e.key;
       if (['ArrowRight', 'ArrowDown', 'PageDown', ' ', 'Enter'].includes(k)) { e.preventDefault(); cmd({ a: 'next' }); }
       else if (['ArrowLeft', 'ArrowUp', 'PageUp', 'Backspace'].includes(k)) { e.preventDefault(); cmd({ a: 'prev' }); }
@@ -399,16 +401,18 @@ const Player = {
 
 /* ---------- the phone remote (same idea as Oholio Present's) ---------- */
 const Remote = {
-  async dialog() {
+  // during a show it turns itself on, so the code to scan shows right away
+  async dialog({ autoStart = false } = {}) {
     const body = el('div', { class: 'remote-body' });
     openModal({ title: 'Phone remote', body, cls: 'modal-remote' });
-    await this.fill(body);
+    await this.fill(body, false, autoStart);
   },
   async section(host) { await this.fill(host, true); },
-  async fill(host, inSettings) {
+  async fill(host, inSettings, autoStart = false) {
     if (!Native) { host.append(el('p', { class: 'help' }, 'The phone remote needs the desktop app.')); return; }
     host.innerHTML = '';
     let info = await Native.remote({ op: 'info' }).catch(() => null);
+    if (autoStart && info && !info.on) info = await Native.remote({ op: 'start' }).catch(() => info);
     const draw = () => {
       host.innerHTML = '';
       const on = !!info?.on;

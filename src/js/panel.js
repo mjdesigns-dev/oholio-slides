@@ -577,25 +577,34 @@ const Panel = {
     root.append(this.head('Animate', one ? elLabel(one) : 'Slide ' + (Editor.cur + 1)));
     if (one) {
       const mine = s.anims.filter((a) => a.el === one.id);
-      const list = el('div', { class: 'anim-list' });
-      for (const a of mine) list.append(this.animCard(a, one));
-      if (!mine.length) list.append(el('p', { class: 'help' }, 'No animations yet. Pick one below: hover to preview it, click to add it.'));
-      root.append(this.sec('On this ' + (ELEMENT_NAMES[one.type] || 'element').toLowerCase(), list));
+      if (mine.length) {
+        const list = el('div', { class: 'anim-list' });
+        for (const a of mine) list.append(this.animCard(a, one));
+        root.append(this.sec('On this ' + (ELEMENT_NAMES[one.type] || 'element').toLowerCase(), list));
+      }
       const kind = this._kind || 'in';
       const tiles = el('div', { class: 'anim-tiles' });
       for (const [id, def] of Object.entries(EFFECTS[kind])) {
         if (def.textOnly && one.type !== 'text' && one.type !== 'shape') continue;
-        const b = el('button', { class: 'anim-tile' }, el('span', { class: 'anim-ic', html: icon(kind === 'in' ? 'arrowRight' : kind === 'out' ? 'exit' : 'sparkle', 16) }), el('span', {}, def.name));
-        b.onmouseenter = () => this.previewEffect(one, { effect: id, kind, dir: 'left', dur: def.dur ?? 600 });
+        const mini = this.miniPreview(kind, id, 'left');
+        const b = el('button', { class: 'anim-tile k-' + kind, title: `Add ${def.name}` }, mini.node, el('span', { class: 'anim-name' }, def.name));
+        // hovering plays the effect in the button and on the slide
+        b.onmouseenter = () => { mini.start(); this.previewEffect(one, { effect: id, kind, dir: 'left', dur: def.dur ?? (kind === 'emph' ? 800 : 600) }); };
+        b.onmouseleave = () => mini.stop();
         b.onclick = () => {
-          const a = { id: uid('a'), el: one.id, effect: id, kind, start: s.anims.length ? 'click' : 'click', dur: def.dur ?? (kind === 'emph' ? 800 : 600), delay: 0, dir: def.dirs ? 'left' : undefined };
+          mini.stop();
+          const a = { id: uid('a'), el: one.id, effect: id, kind, start: kind === 'in' ? 'enter' : 'click', dur: def.dur ?? (kind === 'emph' ? 800 : 600), delay: 0, dir: def.dirs ? 'left' : undefined };
           s.anims.push(a);
+          s.anims = animSequence(s);
           Editor.commit(); Editor.renderThumb(Editor.cur); this.render();
           this.previewEffect(one, a);
         };
         tiles.append(b);
       }
-      root.append(this.sec('Add an animation', this.seg([{ id: 'in', label: 'Entrance' }, { id: 'emph', label: 'Emphasis' }, { id: 'out', label: 'Exit' }], () => kind, (k) => { this._kind = k; this.render(); }, 'seg-fill'), tiles));
+      root.append(this.sec(mine.length ? 'Add another animation' : 'Add an animation',
+        this.seg([{ id: 'in', label: 'Entrance' }, { id: 'emph', label: 'Emphasis' }, { id: 'out', label: 'Exit' }], () => kind, (k) => { this._kind = k; this.render(); }, 'seg-fill'),
+        el('p', { class: 'help' }, kind === 'in' ? 'How it comes onto the slide. Hover to see it, click to add it.' : kind === 'emph' ? 'Draws attention while it’s on the slide. Hover to see it, click to add it.' : 'How it leaves the slide. Hover to see it, click to add it.'),
+        tiles));
     } else {
       root.append(this.sec('', el('p', { class: 'help' }, 'Select something on the slide to animate it: text, a picture, a shape, anything.')));
     }
@@ -606,39 +615,83 @@ const Panel = {
     s.anims.forEach((a, i) => {
       const e = s.els.find((x) => x.id === a.el);
       if (!e) return;
-      if (a.start === 'click' || i === 0) stepNo += a.start === 'click' ? 1 : 0;
+      if (a.start === 'click') stepNo++;
+      const step = a.start === 'click' ? el('span', { class: 'order-step' }, String(stepNo))
+        : a.start === 'enter' ? el('span', { class: 'order-step auto', title: 'Plays when the slide appears', html: icon('play', 10) }) : el('span', { class: 'order-step' }, '');
       const row = el('div', { class: 'order-row' + (Editor.sel.includes(a.el) ? ' on' : ''), draggable: 'true', 'data-i': i },
-        el('span', { class: 'order-step' }, a.start === 'click' ? String(stepNo) : ''),
+        step,
         el('span', { class: 'order-kind k-' + a.kind }, KIND_NAMES[a.kind][0]),
-        el('span', { class: 'order-name' }, el('b', {}, elLabel(e)), el('small', {}, `${animLabel(a)} · ${START_NAMES[a.start]}`)),
-        el('button', { class: 'icon-btn sm', title: 'Earlier', onclick: (ev) => { ev.stopPropagation(); if (i > 0) { [s.anims[i - 1], s.anims[i]] = [s.anims[i], s.anims[i - 1]]; Editor.commit(); this.render(); } } }, el('span', { html: icon('up', 14) })),
-        el('button', { class: 'icon-btn sm', title: 'Later', onclick: (ev) => { ev.stopPropagation(); if (i < s.anims.length - 1) { [s.anims[i + 1], s.anims[i]] = [s.anims[i], s.anims[i + 1]]; Editor.commit(); this.render(); } } }, el('span', { html: icon('down', 14) })));
+        el('span', { class: 'order-name' }, el('b', {}, elLabel(e)), el('small', {}, `${animLabel(a)} · ${START_NAMES[a.start] || ''} · ${((effectDef(a)?.dur === 1 ? 0 : a.dur ?? 600) / 1000).toFixed(1)}s`)),
+        el('button', { class: 'icon-btn sm', title: 'Earlier', onclick: (ev) => { ev.stopPropagation(); if (i > 0) { [s.anims[i - 1], s.anims[i]] = [s.anims[i], s.anims[i - 1]]; s.anims = animSequence(s); Editor.commit(); this.render(); } } }, el('span', { html: icon('up', 14) })),
+        el('button', { class: 'icon-btn sm', title: 'Later', onclick: (ev) => { ev.stopPropagation(); if (i < s.anims.length - 1) { [s.anims[i + 1], s.anims[i]] = [s.anims[i], s.anims[i + 1]]; s.anims = animSequence(s); Editor.commit(); this.render(); } } }, el('span', { html: icon('down', 14) })));
       row.onclick = () => Editor.select([a.el]);
       row.ondragstart = (ev) => { ev.dataTransfer.setData('text/x-anim', String(i)); };
       row.ondragover = (ev) => ev.preventDefault();
-      row.ondrop = (ev) => { ev.preventDefault(); const from = +ev.dataTransfer.getData('text/x-anim'); if (Number.isNaN(from) || from === i) return; const [m] = s.anims.splice(from, 1); s.anims.splice(i, 0, m); Editor.commit(); this.render(); };
+      row.ondrop = (ev) => { ev.preventDefault(); const from = +ev.dataTransfer.getData('text/x-anim'); if (Number.isNaN(from) || from === i) return; const [m] = s.anims.splice(from, 1); s.anims.splice(i, 0, m); s.anims = animSequence(s); Editor.commit(); this.render(); };
       order.append(row);
     });
     if (!s.anims.length) order.append(el('p', { class: 'help' }, 'Animations you add show here in the order they play. Drag to reorder.'));
     root.append(this.sec(`Order on this slide${groups.length ? ` · ${groups.filter((g) => !g.auto).length} click${groups.filter((g) => !g.auto).length === 1 ? '' : 's'}` : ''}`, order,
       s.anims.length ? el('button', { class: 'btn btn-small btn-block', onclick: () => this.previewSlide() }, icon('play', 13), 'Preview this slide') : null));
   },
+  /* a small "Aa" that acts out an effect, for the effect buttons and the animation cards */
+  miniPreview(kind, effect, dir = 'left', durMs) {
+    const def = EFFECTS[kind]?.[effect];
+    const glyph = el('span', { class: 'mini-a' }, def?.special === 'type' ? 'Abc' : 'Aa');
+    const node = el('span', { class: 'anim-mini' }, glyph);
+    let on = false, anim = null, timer = 0;
+    const W = 60, H = 34, ctx = { box: { x: 16, y: 7, w: 28, h: 20 }, W, H, u: 1.6 };
+    const wait = (ms, fn) => { timer = setTimeout(() => { if (on) fn(); }, ms); };
+    const reset = () => { try { anim?.cancel(); } catch (_) { /* done */ } anim = null; clearTimeout(timer); glyph.style.visibility = ''; glyph.textContent = def?.special === 'type' ? 'Abc' : 'Aa'; };
+    const run = () => {
+      if (!on || !def) return;
+      reset();
+      const dur = def.dur === 1 ? 1 : clamp(durMs ?? def.dur ?? (kind === 'emph' ? 800 : 650), 250, 1600);
+      if (def.special === 'type') {
+        glyph.textContent = '';
+        const word = 'Abc';
+        let i = 0;
+        const tick = () => { if (!on) return; glyph.textContent = word.slice(0, ++i); if (i < word.length) timer = setTimeout(tick, Math.max(90, dur / 3)); else wait(700, run); };
+        timer = setTimeout(tick, 200);
+        return;
+      }
+      const go = () => {
+        glyph.style.visibility = '';
+        anim = glyph.animate(def.kf(dir, ctx), { duration: dur, easing: def.ease || EASE.smooth, fill: 'both' });
+        anim.finished.then(() => {
+          if (!on) return;
+          if (kind === 'out') { glyph.style.visibility = 'hidden'; wait(450, run); } else wait(kind === 'in' ? 800 : 350, run);
+        }).catch(() => {});
+      };
+      if (kind === 'in') { glyph.style.visibility = 'hidden'; wait(300, go); } else go();
+    };
+    return {
+      node,
+      start() { if (on) return; on = true; node.classList.add('playing'); run(); },
+      stop() { on = false; node.classList.remove('playing'); reset(); },
+    };
+  },
   animCard(a, e) {
     const s = Editor.slide();
     const def = effectDef(a) || {};
-    const upd = (patch, redraw = true) => { Object.assign(a, patch); Editor.commit(); if (redraw) this.render(); };
+    const upd = (patch, redraw = true) => { Object.assign(a, patch); s.anims = animSequence(s); Editor.commit(); if (redraw) this.render(); };
     const effects = Object.entries(EFFECTS[a.kind]).filter(([, d]) => !d.textOnly || e.type === 'text' || e.type === 'shape').map(([id, d]) => ({ id, name: d.name }));
+    const mini = this.miniPreview(a.kind, a.effect, a.dir || 'left', a.dur);
+    const play = () => { this.previewEffect(e, a); mini.stop(); mini.start(); setTimeout(() => mini.stop(), Math.max(1400, (a.dur || 600) + 900)); };
     const card = el('div', { class: 'anim-card k-' + a.kind },
       el('div', { class: 'anim-card-top' },
-        el('span', { class: 'anim-kind' }, KIND_NAMES[a.kind]),
-        el('button', { class: 'icon-btn sm', title: 'Preview', onclick: () => this.previewEffect(e, a) }, el('span', { html: icon('play', 13) })),
+        mini.node,
+        el('div', { class: 'anim-card-name' }, el('span', { class: 'anim-kind k-' + a.kind }, KIND_NAMES[a.kind]), el('b', {}, def.name || a.effect)),
+        el('button', { class: 'icon-btn sm', title: 'Play it', onclick: play }, el('span', { html: icon('play', 13) })),
         el('button', { class: 'icon-btn sm danger', title: 'Remove', onclick: () => { s.anims = s.anims.filter((x) => x !== a); Editor.commit(); Editor.renderThumb(Editor.cur); this.render(); } }, el('span', { html: icon('close', 14) }))),
-      el('div', { class: 'grid2' },
-        this.select(effects, () => a.effect, (v) => { const d = EFFECTS[a.kind][v]; upd({ effect: v, dir: d.dirs ? a.dir || 'left' : undefined }); this.previewEffect(e, a); }),
-        this.select(Object.entries(START_NAMES).map(([id, name]) => ({ id, name })), () => a.start, (v) => upd({ start: v }))));
-    if (def.dirs) card.append(this.seg([{ id: 'left', icon: 'arrowRight', title: 'From the left' }, { id: 'right', icon: 'arrowLeft', title: 'From the right' }, { id: 'top', icon: 'down', title: 'From the top' }, { id: 'bottom', icon: 'up', title: 'From the bottom' }], () => a.dir || 'left', (v) => { upd({ dir: v }, false); this.previewEffect(e, a); }));
-    if (def.dur !== 1) card.append(this.slider({ label: 'Duration', min: 0.1, max: 5, step: 0.1, get: () => (a.dur ?? 600) / 1000, set: (v, fin) => { a.dur = Math.round(v * 1000); if (fin) Editor.commit(); }, suffix: 's', fmt: (v) => v.toFixed(1) }));
-    card.append(this.slider({ label: 'Delay', min: 0, max: 10, step: 0.1, get: () => (a.delay || 0) / 1000, set: (v, fin) => { a.delay = Math.round(v * 1000); if (fin) Editor.commit(); }, suffix: 's', fmt: (v) => v.toFixed(1) }));
+      this.field('Effect', this.select(effects, () => a.effect, (v) => { const d = EFFECTS[a.kind][v]; upd({ effect: v, dir: d.dirs ? a.dir || 'left' : undefined }); this.previewEffect(e, a); })),
+      this.field('Starts', this.select(Object.entries(START_NAMES).map(([id, name]) => ({ id, name })), () => a.start, (v) => upd({ start: v }))));
+    card.onmouseenter = () => mini.start();
+    card.onmouseleave = () => mini.stop();
+    if (def.dirs) card.append(this.field('Direction', this.seg([{ id: 'left', icon: 'arrowRight', title: 'From the left' }, { id: 'right', icon: 'arrowLeft', title: 'From the right' }, { id: 'top', icon: 'down', title: 'From the top' }, { id: 'bottom', icon: 'up', title: 'From the bottom' }], () => a.dir || 'left', (v) => { upd({ dir: v }); this.previewEffect(e, a); })));
+    if (def.dur !== 1) card.append(this.slider({ label: 'How long it lasts', min: 0.1, max: 10, step: 0.1, get: () => (a.dur ?? 600) / 1000, set: (v, fin) => { a.dur = Math.round(v * 1000); if (fin) { Editor.commit(); this.previewEffect(e, a); } }, suffix: 's', fmt: (v) => v.toFixed(1) }));
+    card.append(this.slider({ label: 'Wait before it starts', min: 0, max: 10, step: 0.1, get: () => (a.delay || 0) / 1000, set: (v, fin) => { a.delay = Math.round(v * 1000); if (fin) Editor.commit(); }, suffix: 's', fmt: (v) => v.toFixed(1) }));
+    if (a.start === 'enter') card.append(el('p', { class: 'help' }, 'Plays by itself as soon as this slide appears in the show.'));
     return card;
   },
   previewEffect(e, a) {
