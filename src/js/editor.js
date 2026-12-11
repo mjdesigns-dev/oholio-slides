@@ -55,8 +55,10 @@ const Editor = {
           <div class="ed-left-top">
             <button class="icon-btn menu-btn" id="edMenu" title="Menu" aria-label="Menu">${icon('menu', 20)}</button>
             <button class="autosave-pill" id="autosavePill" role="switch" title="Turn auto-save on or off"><span class="as-switch"><i></i></span><span>Auto-save</span></button>
+            <button class="icon-btn save-btn" id="saveNow" title="Save now (${MOD}S)" aria-label="Save now">${icon('save', 17)}</button>
           </div>
           <div class="ed-title">
+            <button class="icon-btn back-btn" id="edBack" title="Back to the dashboard" aria-label="Back to the dashboard">${icon('back', 18, 2)}</button>
             <input id="docName" class="doc-name" aria-label="Presentation name" spellcheck="false" autocomplete="off">
             <button class="doc-sub" id="saveState" title="Saved automatically"></button>
           </div>
@@ -112,6 +114,8 @@ const Editor = {
         <aside class="ed-panel" id="edPanel"></aside>
       </div>`;
     $('#autosavePill').onclick = () => this.setAutosave(!this.autosave);
+    $('#saveNow').onclick = () => { this.endEdit(); this.save(true); };
+    $('#edBack').onclick = () => App.goHome();
     this.syncAutosave();
     $('#edMenu').onclick = (e) => this.fileMenu(e.currentTarget);
     $('#docName').addEventListener('change', () => this.rename($('#docName').value));
@@ -159,7 +163,11 @@ const Editor = {
       { label: this.entry?.template ? 'Save as a new template…' : 'Save as template…', icon: 'deck', onClick: () => this.saveAsTemplate() },
       { label: this.entry?.template ? 'Duplicate template' : 'Duplicate presentation', icon: 'duplicate', onClick: () => App.duplicateDeck(this.entry) },
       { label: 'Slide size…', icon: 'custom', onClick: () => this.slideSizeDialog() },
-      { label: 'Show in folder', icon: 'folder', onClick: () => Native?.lib({ op: 'reveal', id: this.entry.id }) },
+      ...(this.entry?.template ? [] : this.entry?.link ? [
+        { label: `Show in ${this.entry.linkFolder || 'your folder'}`, icon: 'folder', onClick: () => Native?.lib({ op: 'revealLink', id: this.entry.id }) },
+        { label: 'Save to a different folder…', icon: 'fileOpen', onClick: () => this.chooseLink() },
+      ] : [{ label: 'Also save to a folder…', icon: 'fileOpen', onClick: () => this.chooseLink() }]),
+      { label: 'Show in Oholio Slides folder', icon: 'folder', onClick: () => Native?.lib({ op: 'reveal', id: this.entry.id }) },
       '-',
       { label: 'Export…', icon: 'share', key: MOD + 'E', onClick: () => Exporter.dialog() },
       { label: 'Phone remote…', icon: 'phone', onClick: () => Remote.dialog() },
@@ -198,6 +206,21 @@ const Editor = {
         onClose: () => { if (!done) resolve(false); },
       });
     });
+  },
+  /* the presentation's own copy in a folder the person picks (saved along with the app's copy) */
+  async chooseLink() {
+    if (!this.entry || !Native) return;
+    const where = await App.chooseSave($('#docName').value || this.entry.name, 'Choose where to save this presentation');
+    if (!where) return;
+    try {
+      await this.sync();
+      const r = await Native.lib({ op: 'setLink', id: this.entry.id, link: where.path, name: where.name });
+      this.entry = { ...this.entry, ...r };
+      $('#docName').value = this.entry.name;
+      if (this.autosave) await this.save();
+      this.updateSaveState();
+      toast(`Saved in ${r.linkLabel}. From now on it saves there and in Oholio Slides.`, 'ok', 4500);
+    } catch (err) { toast(err.message || String(err), 'error', 7000); }
   },
   /* keep this design to start new presentations from: it shows under Templates on the dashboard */
   async saveAsTemplate() {
@@ -934,8 +957,10 @@ const Editor = {
     const st = state || (this.saving ? 'saving' : this.dirty ? 'dirty' : 'saved');
     const where = this.entry?.cloud || /iCloud/.test(App.storageLabel || '') ? 'iCloud' : 'your computer';
     const word = st === 'saving' ? 'Saving…' : st === 'error' ? 'Not saved' : st === 'dirty' ? (this.autosave ? 'Edited' : `Not saved · ${MOD}S to save`) : 'Saved';
-    b.innerHTML = `${icon(st === 'saved' ? 'cloudOk' : st === 'error' ? 'warn' : 'cloudUp', 13)}<span>${this.entry?.template ? 'Template · ' : ''}${word} · ${n} slide${n === 1 ? '' : 's'}</span>`;
-    b.title = st === 'saved' ? `Saved to ${where}` : st === 'error' ? 'Couldn’t save. Click to try again.' : this.autosave ? 'Saving automatically' : 'Click to save';
+    const two = !!this.entry?.link && !this.entry?.template;
+    const word2 = st === 'saved' && two ? 'Saved in 2 places' : word;
+    b.innerHTML = `${icon(st === 'saved' ? 'cloudOk' : st === 'error' ? 'warn' : 'cloudUp', 13)}<span>${this.entry?.template ? 'Template · ' : ''}${word2} · ${n} slide${n === 1 ? '' : 's'}</span>`;
+    b.title = st === 'saved' ? (two ? `Saved in ${this.entry.linkLabel} and in Oholio Slides (${where})` : `Saved to ${where}`) : st === 'error' ? 'Couldn’t save. Click to try again.' : this.autosave ? 'Saving automatically' : 'Click to save';
     b.dataset.state = st;
     b.classList.toggle('unsaved', st === 'dirty' && !this.autosave);
   },
@@ -950,6 +975,9 @@ const Editor = {
       const r = await Native.lib({ op: 'save', id: this.entry.id, json, media, name: $('#docName').value.trim() || 'Untitled presentation' });
       media.forEach((m) => Media.sent.add(m.id));
       this.entry = { ...this.entry, ...r };
+      // the copy in their own folder couldn't be written (a drive unplugged, say): say so once
+      if (r.linkError && this._linkWarned !== this.entry.id) { this._linkWarned = this.entry.id; toast(r.linkError, 'error', 8000); }
+      if (!r.linkError && this._linkWarned === this.entry.id) this._linkWarned = null;
       if (this.hist.stack[this.hist.i] === json) this.dirty = false;
       this.saving = false;
       this.updateSaveState();

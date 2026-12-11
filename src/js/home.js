@@ -2,7 +2,7 @@
 'use strict';
 
 const Home = {
-  view: 'dashboard', decks: [], query: '', sort: store.get('sort', 'recent'), layout: store.get('layout', 'grid'), name: '', loaded: false,
+  view: 'dashboard', decks: [], query: '', sel: new Set(), sort: store.get('sort', 'recent'), layout: store.get('layout', 'grid'), name: '', loaded: false,
   async load() {
     if (!Native) { this.decks = []; this.loaded = true; return; }
     try {
@@ -14,7 +14,7 @@ const Home = {
     this.loaded = true;
   },
   async refresh() { await this.load(); this.render(); },
-  go(view) { this.view = view; this.render(); $('#homeMain')?.scrollTo(0, 0); },
+  go(view) { this.view = view; this.sel.clear(); this.render(); $('#homeMain')?.scrollTo(0, 0); },
   render() {
     const root = $('#home');
     root.innerHTML = '';
@@ -34,6 +34,9 @@ const Home = {
     else if (this.view === 'presentations') this.list(main);
     else if (this.view === 'templates') this.templatesView(main);
     else this.dashboard(main);
+    // forget selections of things that are gone
+    for (const id of [...this.sel]) if (!this.decks.some((d) => d.id === id)) this.sel.delete(id);
+    this.syncSel();
   },
   railBtn(ic, title, fn, on = false, badge = '', cls = '') {
     const b = el('button', { class: 'rail-btn' + (on ? ' on' : '') + (cls ? ' ' + cls : ''), title, 'aria-label': title, html: icon(ic, ic === 'plus' ? 22 : 19, ic === 'plus' ? 2.2 : undefined) });
@@ -127,9 +130,9 @@ const Home = {
     more.onclick = (e) => { e.stopPropagation(); this.menu(d, more); };
     const meta = `Edited ${timeAgo(d.updated || d.created)} · ${d.count || 0} slide${d.count === 1 ? '' : 's'}`;
     const c = el('div', { class: 'deck-card' + (d.missing ? ' missing' : ''), tabindex: '0', 'data-id': d.id },
-      el('div', { class: 'deck-thumb' }, this.thumb(d), d.cloud ? el('span', { class: 'cloud-badge', title: 'In iCloud. Downloads when you open it.', html: icon('cloud', 14) }) : null),
+      el('div', { class: 'deck-thumb' }, this.thumb(d), this.check(d), d.cloud ? el('span', { class: 'cloud-badge', title: 'In iCloud. Downloads when you open it.', html: icon('cloud', 14) }) : null),
       el('div', { class: 'deck-info' }, el('div', { class: 'deck-text' }, el('b', { title: d.name }, d.name), el('small', {}, d.missing ? 'File not found' : meta)), more));
-    c.onclick = () => App.openDeck(d);
+    c.onclick = (e) => { if (this.sel.size) this.toggleSel(d.id, e.shiftKey); else App.openDeck(d); };
     c.onkeydown = (e) => { if (e.key === 'Enter') App.openDeck(d); };
     c.oncontextmenu = (e) => { e.preventDefault(); this.menu(d, null, e); };
     return c;
@@ -137,13 +140,14 @@ const Home = {
   row(d) {
     const more = el('button', { class: 'icon-btn', title: 'More', html: icon('more', 18) });
     more.onclick = (e) => { e.stopPropagation(); this.menu(d, more); };
-    const r = el('div', { class: 'deck-row', tabindex: '0' },
+    const r = el('div', { class: 'deck-row', tabindex: '0', 'data-id': d.id },
+      this.check(d),
       el('div', { class: 'row-thumb' }, this.thumb(d)),
       el('b', { class: 'row-name' }, d.name),
       el('span', { class: 'row-meta' }, `${d.count || 0} slides`),
       el('span', { class: 'row-meta' }, timeAgo(d.updated || d.created)),
       more);
-    r.onclick = () => App.openDeck(d);
+    r.onclick = (e) => { if (this.sel.size) this.toggleSel(d.id, e.shiftKey); else App.openDeck(d); };
     r.oncontextmenu = (e) => { e.preventDefault(); this.menu(d, null, e); };
     return r;
   },
@@ -154,12 +158,111 @@ const Home = {
       { label: 'Rename', icon: 'type', onClick: async () => { const n = await promptBox('Rename presentation', 'Name', d.name, 'Rename'); if (n) { await Native.lib({ op: 'rename', id: d.id, name: n }); this.refresh(); } } },
       { label: 'Duplicate', icon: 'duplicate', onClick: () => App.duplicateDeck(d) },
       { label: 'Export…', icon: 'share', onClick: async () => { if (await App.openDeck(d)) Exporter.dialog(); } },
-      { label: 'Show in folder', icon: 'folder', onClick: () => Native.lib({ op: 'reveal', id: d.id }) },
+      { label: 'Select', icon: 'check', onClick: () => this.toggleSel(d.id) },
+      d.link ? { label: `Show in ${d.linkFolder || 'your folder'}`, icon: 'folder', onClick: () => Native.lib({ op: 'revealLink', id: d.id }) } : null,
+      { label: 'Show in Oholio Slides folder', icon: 'folder', onClick: () => Native.lib({ op: 'reveal', id: d.id }) },
       '-',
       d.missing ? { label: 'Remove from list', icon: 'close', onClick: async () => { await Native.lib({ op: 'forget', id: d.id }); this.refresh(); } } : null,
-      { label: 'Delete', icon: 'trash', danger: true, onClick: async () => { if (await confirmBox('Delete presentation?', `“${d.name}” goes to the Trash. You can put it back from there.`, 'Delete', true)) { await Native.lib({ op: 'delete', id: d.id }); this.refresh(); } } },
+      { label: 'Delete', icon: 'trash', danger: true, onClick: async () => { if (await confirmBox('Delete presentation?', `“${d.name}” goes to the Trash${d.link ? `, along with its copy in ${d.linkLabel}` : ''}. You can put it back from there.`, 'Delete', true)) { await Native.lib({ op: 'delete', id: d.id }); this.refresh(); } } },
     ], ev ? { x: ev.clientX, y: ev.clientY } : { placement: 'below-end' });
   },
+  /* ---------- picking several at once ---------- */
+  check(d) {
+    const on = this.sel.has(d.id);
+    const b = el('button', { class: 'card-check' + (on ? ' on' : ''), role: 'checkbox', 'aria-checked': on ? 'true' : 'false', title: on ? 'Unselect' : 'Select', 'aria-label': `Select ${d.name}`, html: icon('check', 14, 2.8) });
+    b.onclick = (e) => { e.stopPropagation(); this.toggleSel(d.id, e.shiftKey); };
+    return b;
+  },
+  visibleIds() { return $$('#home [data-id]').map((n) => n.dataset.id).filter((id, i, a) => a.indexOf(id) === i); },
+  toggleSel(id, range = false) {
+    if (range && this._lastSel && this._lastSel !== id) {
+      // shift-click: everything between the last one and this one
+      const ids = this.visibleIds(), a = ids.indexOf(this._lastSel), b = ids.indexOf(id);
+      if (a >= 0 && b >= 0) { for (const x of ids.slice(Math.min(a, b), Math.max(a, b) + 1)) this.sel.add(x); this._lastSel = id; this.syncSel(); return; }
+    }
+    if (this.sel.has(id)) this.sel.delete(id); else this.sel.add(id);
+    this._lastSel = id;
+    this.syncSel();
+  },
+  clearSel() { this.sel.clear(); this.syncSel(); },
+  selItems() { return this.decks.filter((d) => this.sel.has(d.id)); },
+  syncSel() {
+    const n = this.sel.size;
+    $('#homeMain')?.classList.toggle('selecting', n > 0);
+    for (const node of $$('#home [data-id]')) {
+      const on = this.sel.has(node.dataset.id);
+      node.classList.toggle('selected', on);
+      const c = node.querySelector('.card-check');
+      if (c) { c.classList.toggle('on', on); c.setAttribute('aria-checked', on ? 'true' : 'false'); c.title = on ? 'Unselect' : 'Select'; }
+    }
+    $('#selBar')?.remove();
+    if (!n || App.screen !== 'home') return;
+    const items = this.selItems();
+    const tpl = items.length && items.every((d) => d.template);
+    const word = tpl ? 'template' : 'presentation';
+    const act = (ic, label, fn, cls = '') => el('button', { class: 'sel-act ' + cls, onclick: fn }, icon(ic, 16), el('span', {}, label));
+    const bar = el('div', { class: 'sel-bar', id: 'selBar', role: 'toolbar', 'aria-label': 'Selected' },
+      el('b', { class: 'sel-count' }, `${n} selected`),
+      el('button', { class: 'sel-link', onclick: () => { for (const id of this.visibleIds()) this.sel.add(id); this.syncSel(); } }, 'Select all'),
+      el('span', { class: 'sel-sep' }),
+      act('duplicate', 'Duplicate', () => this.bulkDuplicate()),
+      act('type', 'Rename', () => this.bulkRename()),
+      tpl ? null : act('deck', 'Save as templates', () => this.bulkTemplates()),
+      act('trash', 'Delete', () => this.bulkDelete(word), 'danger'),
+      el('span', { class: 'sel-sep' }),
+      el('button', { class: 'icon-btn sel-x', title: 'Clear the selection (Esc)', 'aria-label': 'Clear the selection', onclick: () => this.clearSel(), html: icon('close', 16) }));
+    $('#home').append(bar);
+  },
+  async bulkDuplicate() {
+    const items = this.selItems();
+    busy(true, `Duplicating ${items.length}…`);
+    try { for (const d of items) await Native.lib({ op: 'duplicate', id: d.id }); } catch (err) { toast(err.message || String(err), 'error', 6000); }
+    busy(false);
+    toast(`Made ${items.length} cop${items.length === 1 ? 'y' : 'ies'}.`, 'ok');
+    this.sel.clear(); this.refresh();
+  },
+  async bulkTemplates() {
+    const items = this.selItems().filter((d) => !d.template);
+    busy(true, 'Saving templates…');
+    try { for (const d of items) await Native.lib({ op: 'duplicate', id: d.id, template: true, name: d.name }); } catch (err) { toast(err.message || String(err), 'error', 6000); }
+    busy(false);
+    toast(`Saved ${items.length} template${items.length === 1 ? '' : 's'}. They’re under Templates.`, 'ok', 4000);
+    this.sel.clear(); this.refresh();
+  },
+  async bulkRename() {
+    const items = this.selItems();
+    if (items.length === 1) {
+      const d = items[0];
+      const n = await promptBox(d.template ? 'Rename template' : 'Rename presentation', 'Name', d.name, 'Rename');
+      if (n && n !== d.name) await Native.lib({ op: 'rename', id: d.id, name: n });
+      this.sel.clear(); this.refresh();
+      return;
+    }
+    // several: a name box for each
+    const rows = items.map((d) => ({ d, input: el('input', { class: 'text-input', value: d.name, spellcheck: 'false' }) }));
+    const body = el('div', { class: 'rename-list' }, ...rows.map((r) => el('label', { class: 'rename-row' }, el('div', { class: 'rename-thumb' }, this.thumb(r.d)), r.input)));
+    for (const r of rows) r.input.addEventListener('keydown', (e) => e.stopPropagation());
+    openModal({
+      title: `Rename ${items.length} ${items.every((d) => d.template) ? 'templates' : 'presentations'}`, body,
+      actions: [{ label: 'Cancel' }, { label: 'Rename', primary: true, onClick: async () => {
+        for (const r of rows) { const n = r.input.value.trim(); if (n && n !== r.d.name) await Native.lib({ op: 'rename', id: r.d.id, name: n }); }
+        this.sel.clear(); this.refresh();
+      } }],
+    });
+    setTimeout(() => rows[0]?.input.select(), 50);
+  },
+  async bulkDelete(word) {
+    const items = this.selItems();
+    const n = items.length;
+    const copies = items.filter((d) => d.link).length;
+    const ok = await confirmBox(`Delete ${n} ${word}${n === 1 ? '' : 's'}?`, `${n === 1 ? `“${items[0].name}” goes` : 'They go'} to the Trash${copies ? `, along with ${copies === 1 && n === 1 ? 'its copy' : 'their copies'} in your folders` : ''}. You can put ${n === 1 ? 'it' : 'them'} back from there.`, 'Delete', true);
+    if (!ok) return;
+    busy(true, 'Deleting…');
+    for (const d of items) { try { await Native.lib({ op: 'delete', id: d.id }); } catch (_) { /* already gone */ } }
+    busy(false);
+    this.sel.clear(); this.refresh();
+  },
+
   /* ---------- templates ---------- */
   templatesView(main) {
     const n = this.templates().length;
@@ -188,12 +291,13 @@ const Home = {
     const more = el('button', { class: 'icon-btn card-more', title: 'More', html: icon('more', 18) });
     more.onclick = (e) => { e.stopPropagation(); this.templateMenu(t, more); };
     const c = el('div', { class: 'deck-card tpl-card' + (t.missing ? ' missing' : ''), 'data-id': t.id },
-      el('div', { class: 'deck-thumb' }, this.thumb(t)),
+      el('div', { class: 'deck-thumb' }, this.thumb(t), this.check(t)),
       el('div', { class: 'deck-info' }, el('div', { class: 'deck-text' }, el('b', { title: t.name }, t.name), el('small', {}, t.missing ? 'File not found' : `${t.count || 0} slide${t.count === 1 ? '' : 's'}`)), more),
       el('div', { class: 'tpl-actions' },
         el('button', { class: 'btn btn-primary', onclick: () => App.useTemplate(t) }, icon('plus', 15, 2), 'Use'),
         el('button', { class: 'btn', onclick: () => App.openDeck(t) }, icon('pencil', 15), 'Edit')));
     c.oncontextmenu = (e) => { e.preventDefault(); this.templateMenu(t, null, e); };
+    c.onclick = (e) => { if (this.sel.size && !e.target.closest('.tpl-actions')) this.toggleSel(t.id, e.shiftKey); };
     return c;
   },
   templateMenu(t, anchor, ev) {

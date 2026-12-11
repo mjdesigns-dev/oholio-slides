@@ -7,6 +7,7 @@ const on = (ch) => (cb) => ipcRenderer.on(ch, (_e, m) => cb(m));
 contextBridge.exposeInMainWorld('oholio', {
   platform: process.platform,
   saveFile: (opts) => ipcRenderer.invoke('save-file', opts),
+  chooseSavePath: (opts) => ipcRenderer.invoke('choose-save-path', opts),
   openFile: (opts) => ipcRenderer.invoke('open-file', opts),
   chooseFolder: (opts) => ipcRenderer.invoke('choose-folder', opts),
   writeFile: (dir, name, data) => ipcRenderer.invoke('write-file', { dir, name, data }),

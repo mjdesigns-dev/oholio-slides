@@ -186,6 +186,26 @@ ipcMain.handle('save-file', async (_e, { defaultName, filters, data }) => {
   await fs.writeFile(res.filePath, toBuffer(data));
   return { path: res.filePath };
 });
+// where a new presentation's own copy goes (it is also kept in the Oholio Slides folder)
+ipcMain.handle('choose-save-path', async (_e, { name, title } = {}) => {
+  const c = loadConfig();
+  let dir = c.lastSaveDir;
+  try { if (!dir || !(await fs.stat(dir)).isDirectory()) dir = null; } catch (_) { dir = null; }
+  const res = await dialog.showSaveDialog(win, {
+    title: title || 'Save your new presentation',
+    message: 'Choose a folder for this presentation. It also stays in Oholio Slides, and both copies save together.',
+    buttonLabel: 'Save',
+    defaultPath: path.join(dir || app.getPath('documents'), safeFile(name || 'Untitled presentation') + DECK_EXT),
+    filters: [{ name: 'Oholio Slides presentation', extensions: ['oslides'] }],
+    properties: ['createDirectory', 'showOverwriteConfirmation'],
+  });
+  if (res.canceled || !res.filePath) return null;
+  let fp = res.filePath;
+  if (path.extname(fp).toLowerCase() !== DECK_EXT) fp += DECK_EXT;
+  c.lastSaveDir = path.dirname(fp);
+  saveConfig().catch(() => {});
+  return { path: fp, name: path.basename(fp, DECK_EXT), label: placeLabel(path.dirname(fp)) };
+});
 ipcMain.handle('open-file', async (_e, { filters } = {}) => {
   const res = await dialog.showOpenDialog(win, { properties: ['openFile'], ...(Array.isArray(filters) && filters.length ? { filters } : {}) });
   if (res.canceled || !res.filePaths.length) return null;
@@ -285,8 +305,25 @@ async function entryOut(e) {
   const where = await fileState(e.path);
   let thumbUrl = null;
   try { await fs.access(LIB.thumb(e.id)); thumbUrl = pathToFileURL(LIB.thumb(e.id)).href + '?v=' + (e.thumbAt || e.updated || 0); } catch (_) { /* no thumbnail yet */ }
-  return { ...e, missing: where === 'missing', cloud: where === 'cloud', thumbUrl };
+  const out = { ...e, missing: where === 'missing', cloud: where === 'cloud', thumbUrl };
+  if (e.link) { out.linkLabel = placeLabel(path.dirname(e.link)); out.linkFolder = path.basename(path.dirname(e.link)); }
+  return out;
 }
+/* the second copy of a presentation, in a folder the person chose: written every time the app's copy is */
+async function writeLink(e, d) {
+  if (!e.link) return null;
+  try {
+    await fs.mkdir(path.dirname(e.link), { recursive: true });
+    await writeDeckFile(e.link, d);
+    return null;
+  } catch (err) { return `The copy in ${placeLabel(path.dirname(e.link))} couldn’t be saved (${err.code || err.message}). It’s still saved in Oholio Slides.`; }
+}
+async function renameLink(e) {
+  if (!e.link) return;
+  const target = await uniquePath(path.dirname(e.link), safeFile(e.name), DECK_EXT, e.link);
+  if (target !== e.link) { try { await fs.rename(e.link, target); e.link = target; } catch (_) { /* keep the old name */ } }
+}
+async function mtime(p) { try { return (await fs.stat(p)).mtimeMs; } catch (_) { return 0; } }
 
 /* ---------- presentations in memory: the JSON and its pictures and videos ----------
    A .oslides file is a zip: presentation.json plus media/<id>.<ext>. The window sends only what changed
@@ -382,10 +419,13 @@ ipcMain.handle('lib', (_e, req = {}) => libQueue(async () => {
       const d = putDeck(id, req.json, req.media, true);
       await writeDeckFile(p, d);
       const e = { id, name: String(req.name || 'Untitled presentation').slice(0, 200), path: p, created: now, updated: now, opened: now, owned: true, ...(req.template ? { template: true } : {}), ...d.size };
+      // the person's own folder (unless they picked the Oholio Slides folder itself)
+      if (req.link && !req.template && path.resolve(path.dirname(String(req.link))) !== path.resolve(LIB.dir())) e.link = String(req.link);
       libIndex.decks.push(e);
+      const linkError = await writeLink(e, d);
       await libWrite();
       scheduleThumb(id, 300);
-      return entryOut(e);
+      return { ...(await entryOut(e)), linkError };
     }
     case 'save': {
       const e = findEntry(req.id);
@@ -398,18 +438,24 @@ ipcMain.handle('lib', (_e, req = {}) => libQueue(async () => {
           const target = await uniquePath(path.dirname(e.path), safeFile(e.name), DECK_EXT, e.path);
           if (target !== e.path) { try { await fs.rename(e.path, target); e.path = target; } catch (_) { /* keep the old file name */ } }
         }
+        await renameLink(e);
       }
+      const linkError = await writeLink(e, d);
       Object.assign(e, { updated: now, ...d.size });
       await libWrite();
       scheduleThumb(e.id);
-      return entryOut(e);
+      return { ...(await entryOut(e)), linkError };
     }
     case 'open': {
       const e = findEntry(req.id);
       if (!e) throw new Error('That presentation is no longer in your library.');
       if (!(await ensureLocal(e.path))) throw new Error('This presentation is still in iCloud and hasn’t downloaded yet. Check that your computer is online, then try again.');
-      const { json, media } = await readDeckFile(e.path);
+      let from = e.path;
+      if (e.link && (await fileState(e.link)) === 'here' && (await mtime(e.link)) > (await mtime(e.path)) + 2000) from = e.link;
+      const { json, media } = await readDeckFile(from);
       decks.set(e.id, { json, media, ver: 1, size: deckMeta(json) });
+      // keep the two copies the same
+      if (from !== e.path) { try { await writeDeckFile(e.path, decks.get(e.id)); } catch (_) { /* written on the next save */ } }
       trimDecks([e.id, presenting?.deckId].filter(Boolean));
       e.opened = now;
       await libWrite();
@@ -420,7 +466,7 @@ ipcMain.handle('lib', (_e, req = {}) => libQueue(async () => {
       // a .oslides file opened from Finder or Explorer: it joins the library where it is
       const p = String(req.path || '');
       if (path.extname(p).toLowerCase() !== DECK_EXT) throw new Error('Not an Oholio Slides presentation');
-      let e = libIndex.decks.find((d) => d.path === p);
+      let e = libIndex.decks.find((d) => d.path === p || d.link === p);
       if (!e) {
         e = { id: crypto.randomUUID(), name: path.basename(p, DECK_EXT), path: p, created: now, updated: now, owned: inside(LIB.dir(), p) };
         libIndex.decks.push(e);
@@ -436,6 +482,7 @@ ipcMain.handle('lib', (_e, req = {}) => libQueue(async () => {
         const target = await uniquePath(path.dirname(e.path), safeFile(e.name), DECK_EXT, e.path);
         if (target !== e.path) { try { await fs.rename(e.path, target); e.path = target; } catch (_) { /* keep the old file name */ } }
       }
+      await renameLink(e);
       await libWrite();
       return entryOut(e);
     }
@@ -451,6 +498,7 @@ ipcMain.handle('lib', (_e, req = {}) => libQueue(async () => {
       await fs.copyFile(e.path, p);
       const d = { ...e, id: crypto.randomUUID(), name, path: p, created: now, updated: now, opened: template ? 0 : now, owned: true };
       if (template) d.template = true; else delete d.template;
+      delete d.link;
       libIndex.decks.push(d);
       try { await fs.copyFile(LIB.thumb(e.id), LIB.thumb(d.id)); } catch (_) { /* no thumbnail */ }
       await libWrite();
@@ -477,6 +525,7 @@ ipcMain.handle('lib', (_e, req = {}) => libQueue(async () => {
     case 'delete': {
       const e = findEntry(req.id); if (!e) return true;
       if (e.owned) { try { await shell.trashItem(e.path); } catch (_) { /* already gone */ } }
+      if (e.link && req.withLink !== false) { try { await shell.trashItem(e.link); } catch (_) { /* already gone */ } }
       libIndex.decks = libIndex.decks.filter((d) => d.id !== e.id);
       try { await fs.unlink(LIB.thumb(e.id)); } catch (_) { /* none */ }
       decks.delete(e.id);
@@ -495,6 +544,27 @@ ipcMain.handle('lib', (_e, req = {}) => libQueue(async () => {
       return true;
     }
     case 'path': { const e = findEntry(req.id); return e ? e.path : null; }
+    case 'setLink': {
+      const e = findEntry(req.id); if (!e) return null;
+      if (!req.link) { delete e.link; await libWrite(); return entryOut(e); }
+      const link = String(req.link);
+      if (path.resolve(path.dirname(link)) === path.resolve(LIB.dir())) throw new Error('That’s the Oholio Slides folder itself. Pick another folder.');
+      if (req.name) {
+        e.name = String(req.name).slice(0, 200);
+        if (e.owned && inside(LIB.dir(), e.path)) {
+          const target = await uniquePath(path.dirname(e.path), safeFile(e.name), DECK_EXT, e.path);
+          if (target !== e.path) { try { await fs.rename(e.path, target); e.path = target; } catch (_) { /* keep the old file name */ } }
+        }
+      }
+      e.link = link;
+      await ensureLocal(e.path);
+      const d = decks.get(e.id) || await readDeckFile(e.path);
+      const linkError = await writeLink(e, d);
+      if (linkError) { delete e.link; throw new Error(linkError.replace(/ It’s still saved in Oholio Slides\.$/, '')); }
+      await libWrite();
+      return entryOut(e);
+    }
+    case 'revealLink': { const e = findEntry(req.id); if (e?.link) shell.showItemInFolder(e.link); return true; }
     default: throw new Error('Unknown library request');
   }
 }));

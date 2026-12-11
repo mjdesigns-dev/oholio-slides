@@ -25,14 +25,26 @@ const App = {
     else if (Home.view === 'templates') Home.view = 'dashboard';
     await Home.refresh();
   },
+  /* every new presentation is saved to a folder the person picks, and also kept in Oholio Slides */
+  async chooseSave(name, title) {
+    const r = await Native.chooseSavePath({ name, title }).catch((err) => { toast(err.message || String(err), 'error'); return null; });
+    return r;
+  },
+  linkSaved(entry) {
+    if (entry?.linkError) toast(entry.linkError, 'error', 7000);
+    else if (entry?.linkLabel) toast(`Saved in ${entry.linkLabel}, and in Oholio Slides.`, 'ok', 3500);
+  },
   async newDeck(size = {}) {
     if (!Native) return toast('Oholio Slides needs to run as the desktop app.', 'error');
     const doc = newDoc({ w: size.w || 1920, h: size.h || 1080 });
     try {
       if (!(await this.leaveEditor())) return;
+      const where = await this.chooseSave('Untitled presentation');
+      if (!where) return;
       Media.clear();
-      const entry = await Native.lib({ op: 'create', name: 'Untitled presentation', json: JSON.stringify(doc), media: [] });
+      const entry = await Native.lib({ op: 'create', name: where.name, link: where.path, json: JSON.stringify(doc), media: [] });
       await this.openDeck(entry, { fresh: true });
+      this.linkSaved(entry);
     } catch (err) { toast('Couldn’t start a presentation: ' + (err.message || err), 'error', 6000); }
   },
   customSize() {
@@ -45,6 +57,7 @@ const App = {
   },
   async openDeck(entry, { fresh } = {}) {
     if (!entry) return false;
+    Home.sel.clear(); $('#selBar')?.remove();
     if (entry.missing) { toast('That file can’t be found. It may have been moved or deleted.', 'error', 5000); return false; }
     if (this.screen === 'editor' && Editor.entry?.id === entry.id) return true;
     if (!(await this.leaveEditor())) return false;
@@ -69,8 +82,12 @@ const App = {
     try {
       if (Editor.entry?.id === t.id) await Editor.flush();
       if (!(await this.leaveEditor())) return;
-      const d = await Native.lib({ op: 'duplicate', id: t.id, template: false, name: t.name });
+      const where = await this.chooseSave(t.name, 'Save your new presentation');
+      if (!where) return;
+      let d = await Native.lib({ op: 'duplicate', id: t.id, template: false, name: where.name });
+      d = await Native.lib({ op: 'setLink', id: d.id, link: where.path }).catch((err) => { toast(err.message || String(err), 'error', 7000); return d; });
       await this.openDeck(d);
+      this.linkSaved(d);
     } catch (err) { toast('Couldn’t use that template: ' + (err.message || err), 'error', 6000); }
   },
   async duplicateDeck(entry) {
@@ -168,6 +185,8 @@ const App = {
       if (e.key === 'Escape' && closePopover()) return;
       if (this.screen === 'editor' && Editor.onKey(e)) e.stopPropagation();
       else if (this.screen === 'home' && (e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'f') { e.preventDefault(); $('#homeSearch')?.focus(); }
+      else if (this.screen === 'home' && e.key === 'Escape' && Home.sel.size) Home.clearSel();
+      else if (this.screen === 'home' && Home.sel.size && (e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'a' && !/INPUT|TEXTAREA/.test(document.activeElement?.tagName)) { e.preventDefault(); for (const id of Home.visibleIds()) Home.sel.add(id); Home.syncSel(); }
     });
     // dropping files on the dashboard opens or adds them
     document.addEventListener('dragover', (e) => { if (this.screen === 'home' && [...e.dataTransfer.types].includes('Files')) e.preventDefault(); });

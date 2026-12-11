@@ -813,6 +813,9 @@ const PptxImport = {
 
   /* ---------- entry points ---------- */
   async importNew(bytes, name) {
+    // where the new presentation goes (it's also kept in Oholio Slides); the .pptx itself is never changed
+    const where = await App.chooseSave(String(name || 'Presentation').replace(/\.pptx$/i, ''), 'Save the presentation made from this PowerPoint');
+    if (!where) return;
     busy(true, 'Reading the PowerPoint file…');
     try {
       Media.clear();
@@ -821,9 +824,10 @@ const PptxImport = {
       const doc = normalizeDoc({ v: DOC_VERSION, app: APP_NAME, size: r.size, theme: { id: 'oholio' }, slides: r.slides });
       const media = [...Media.map.values()].map((m) => ({ id: m.id, mime: m.mime, data: m.bytes }));
       busy(true, 'Saving…');
-      const entry = await Native.lib({ op: 'create', name: String(name || 'Presentation').replace(/\.pptx$/i, ''), json: JSON.stringify(doc), media });
+      const entry = await Native.lib({ op: 'create', name: where.name, link: where.path, json: JSON.stringify(doc), media });
       busy(false);
       await App.openDeck(entry);
+      if (entry.linkError) toast(entry.linkError, 'error', 7000);
       const skipped = [...this.media.values()].filter((v) => v === null).length;
       toast(`Opened ${doc.slides.length} slide${doc.slides.length === 1 ? '' : 's'} from PowerPoint.${skipped ? ` ${skipped} picture${skipped === 1 ? '' : 's'} in an old Windows format (EMF/WMF) couldn’t be shown.` : ''} Your original file wasn’t changed.`, 'ok', 6000);
     } catch (err) {
